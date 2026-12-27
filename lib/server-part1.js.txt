@@ -16,7 +16,7 @@ const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL ? '/tmp/devx-autopost-data' : path.join(ROOT, 'data'));
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const RENDER_DIR = path.join(DATA_DIR, 'renders');
-const VERSION = '1.5.7';
+const VERSION = '1.5.9';
 const BRAND = 'Dev X Sabbir';
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -95,13 +95,13 @@ function loadDb() {
 // ---------- Supabase persistence (optional, env-driven) ----------
 const SUPA_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPA_KEY = process.env.SUPABASE_SERVICE_KEY || '';
-let supaChain = Promise.resolve();
+let supaChain = Promise.resolve(); let supaDirty = 0; let supaQueued = null; let supaRunning = false;
 async function supaFetch(method, body) {
   const r = await fetch(SUPA_URL + '/rest/v1/devx_state?on_conflict=id', { method,
     headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY, 'Content-Type': 'application/json',
       Prefer: 'resolution=merge-duplicates,return=minimal' },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(15000) });
+    signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error('supabase ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 200));
   return r;
 }
@@ -109,10 +109,21 @@ async function supaFetch(method, body) {
 // saves are serialized, and flushSupa() is awaited before any response ends.
 function supaSave() {
   if (!SUPA_URL || !SUPA_KEY) return Promise.resolve();
-  const snapshot = JSON.parse(JSON.stringify(db));
-  supaChain = supaChain.catch(() => {}).then(() =>
-    supaFetch('POST', { id: 'main', state: snapshot, updated_at: new Date().toISOString() })
-      .catch(e => console.error('supabase save', e.message)));
+  supaDirty++;
+  // Coalesce: only the newest snapshot is queued, so rapid saves never
+  // build a backlog that blocks later responses (v1.5.8 hang fix).
+  supaQueued = JSON.parse(JSON.stringify(db));
+  if (!supaRunning) {
+    supaRunning = true;
+    supaChain = (async () => {
+      while (supaQueued) {
+        const snapshot = supaQueued; supaQueued = null;
+        try { await supaFetch('POST', { id: 'main', state: snapshot, updated_at: new Date().toISOString() }); }
+        catch (e) { console.error('supabase save', e.message); }
+      }
+      supaRunning = false;
+    })();
+  }
   return supaChain;
 }
 function flushSupa() { return supaChain.catch(() => {}); }
@@ -121,7 +132,8 @@ async function supaLoad() {
   if (!SUPA_URL || !SUPA_KEY) return;
   try {
     const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main&select=state', {
-      headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY } });
+      headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY },
+      signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error('supabase ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 200));
     const rows = await r.json();
     if (rows && rows[0] && rows[0].state) { db = rows[0].state; loadDb(); console.log('supabase state loaded'); }
@@ -131,6 +143,18 @@ async function supaLoad() {
 function saveDb() { try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); } catch {} return supaSave(); }
 loadDb();
 supaReady = supaLoad();
+// v1.5.9: whole-state store + many serverless instances = a stale instance
+// must never overwrite newer state (that wiped users/sessions and looked
+// like hangs/repeat logins). Every API request reloads fresh state under a
+// per-instance lock before handling; scheduler does the same.
+let stateLock = Promise.resolve();
+function withFreshState(fn) {
+  const run = stateLock.catch(() => {}).then(async () => {
+    await flushSupa(); await supaLoad(); return fn();
+  });
+  stateLock = run.catch(() => {});
+  return run;
+}
 const uid = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 function effectivePlans() { const out = {}; for (const k of Object.keys(PLANS)) out[k] = Object.assign({}, PLANS[k], (db.settings.plansOverride || {})[k] || {}); return out; }
@@ -585,6 +609,7 @@ async function buildAutomationPost(user, auto) {
 }
 
 async function schedulerTick() {
+  return withFreshState(async () => {
   try {
     const todayKey = new Date().toISOString().slice(0, 10);
     for (const auto of db.automations.filter(a => a.active)) {
@@ -610,8 +635,10 @@ async function schedulerTick() {
     for (const post of db.posts.filter(p => p.status === 'waiting' && (!p.retryAt || p.retryAt <= now()))) {
       await processPost(post);
     }
-    saveDb();
+    // v1.5.9: no unconditional saveDb() here — a stale instance saving
+    // every minute overwrote newer users/sessions in Supabase.
   } catch (e) { console.error('scheduler error:', e.message); }
+  });
 }
 setInterval(schedulerTick, 60 * 1000);
 

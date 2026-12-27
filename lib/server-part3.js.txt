@@ -505,17 +505,22 @@ const server = http.createServer(async (req, res) => {
   // v1.5.6: never end a response before pending Supabase save completes
   // (serverless instance may freeze right after the response).
   const origEnd = res.end.bind(res);
+  const dirtyAtStart = supaDirty;
   let endStarted = false;
   res.end = (...args) => {
     if (endStarted) return res;
     endStarted = true;
-    flushSupa().then(() => origEnd(...args), () => origEnd(...args));
+    // v1.5.8: read-only/static responses never wait on Supabase; a writing
+    // request waits for its own save, capped so a slow save cannot hang UI.
+    if (supaDirty === dirtyAtStart) { origEnd(...args); return res; }
+    Promise.race([flushSupa(), new Promise(r => setTimeout(r, 9000))])
+      .then(() => origEnd(...args), () => origEnd(...args));
     return res;
   };
   await supaReady;
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname.startsWith('/api/')) return await withFreshState(() => api(req, res, url));
     if (url.pathname.startsWith('/renders/')) {
       const f = path.join(RENDER_DIR, path.basename(url.pathname));
       if (!fs.existsSync(f)) { res.writeHead(404); return res.end('Not found'); }

@@ -313,7 +313,8 @@ async function api(req, res, url) {
       stats[k] = Math.max(Number(peak[k]) || 0, (Number(base[k]) || 0) + (real[k] || 0));
       if (stats[k] !== peak[k]) { peak[k] = stats[k]; }
     }
-    db.settings.statsPeak = peak; saveDb();
+    const peakChanged = JSON.stringify(db.settings.statsPeak) !== JSON.stringify(peak);
+    db.settings.statsPeak = peak; if (peakChanged) saveDb();
     stats.base = base; stats.real = real;
     if (p === '/api/public/stats') return send(res, 200, { stats, version: VERSION });
     return send(res, 200, { stats, plans: effectivePlans(), platforms: PLATFORMS, config: publicConfig(),

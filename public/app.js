@@ -18,10 +18,25 @@ window.toggleTheme = async () => {
 const dispVer = () => CFG.displayVersion || CFG.version || '1.5.1';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path, body) {
-  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-  return j;
+  // v1.5.8: hard timeout so a stuck request can never hang navigation;
+  // safe GETs retry once.
+  const attempt = async () => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 12000);
+    try {
+      const r = await fetch(path, { signal: ctl.signal,
+        ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      return j;
+    } finally { clearTimeout(timer); }
+  };
+  try { return await attempt(); }
+  catch (e) {
+    if (!body && (e.name === 'AbortError' || e instanceof TypeError)) return attempt();
+    if (e.name === 'AbortError') throw new Error('Request timed out — please try again.');
+    throw e;
+  }
 }
 const PLATFORM_META = {
   facebook:['Facebook Page','f','#1877f2'], instagram:['Instagram','◎','#e1306c'], x:['X (Twitter)','𝕏','#111827'],
@@ -98,6 +113,11 @@ addEventListener('popstate', () => {
   if (side && side.classList.contains('open')) closeSide(true);
 });
 function shell(page, title, inner) {
+  // v1.5.8: a slow page finishing late must not overwrite the page the
+  // user already navigated to (Settings -> Dashboard stuck bug).
+  const cur = (location.hash || '#/dashboard').replace('#/', '').split('?')[0].split('/')[0];
+  const alias = { '': 'dashboard', admin: 'dashboard', tool: 'tools' };
+  if ((alias[cur] || cur) !== page && ME) return;
   app.innerHTML = `<div class="shell">
     <div class="side-overlay" id="side-overlay" onclick="closeSide(false)"></div>
     <aside class="side" id="side">
@@ -792,7 +812,9 @@ async function pageCommunity() {
 }
 
 /* ---------- router ---------- */
+let routeSeq = 0;
 async function route() {
+  const seq = ++routeSeq;
   const hash = location.hash || '#/dashboard';
   const page = hash.replace('#/', '').split('?')[0];
   if (!PLANS) { try { const j = await api('/api/plans'); PLANS = j; PLATFORMS = j.platforms; CFG = j; }
@@ -811,28 +833,35 @@ async function route() {
     sessionStorage.removeItem('dxs_next');
     if (pending !== location.hash) { location.hash = pending; return route(); }
   }
+  const main = document.querySelector('.main-col');
+  if (main) main.style.opacity = '.55';
   try {
-    if (page === 'compose') return pageCompose();
-    if (page === 'autopost') return pageAutoPost();
-    if (page === 'traffic') return pageTraffic();
-    if (page === 'sources') return pageSources();
-    if (page === 'accounts') return pageAccounts();
-    if (page === 'gemini') return pageGemini();
-    if (page === 'posts') return pagePosts();
-    if (page === 'notifications') return pageNotifications();
-    if (page === 'plans') return pagePlans();
-    if (page === 'settings') return pageSettings();
-    if (page === 'admin') return pageDashboard(); // Admin Panel is only at /admin (lamp login), never in user UI
-    if (page === 'tools') return pageTools();
-    if (page === 'tool') return pageTool(hash.split('/')[2]);
-    if (page === 'trending') return pageTrending();
-    if (page === 'branding') return pageBranding();
-    if (page === 'editor') return pageEditor();
-    if (page === 'keywords') return pageKeywords();
-    if (page === 'aeo') return pageAeo();
-    if (page === 'community') return pageCommunity();
-    return pageDashboard();
-  } catch (e) { app.innerHTML = `<div class="auth-wrap"><div class="card err">${esc(e.message)}</div></div>`; }
+    if (page === 'compose') return await pageCompose();
+    if (page === 'autopost') return await pageAutoPost();
+    if (page === 'traffic') return await pageTraffic();
+    if (page === 'sources') return await pageSources();
+    if (page === 'accounts') return await pageAccounts();
+    if (page === 'gemini') return await pageGemini();
+    if (page === 'posts') return await pagePosts();
+    if (page === 'notifications') return await pageNotifications();
+    if (page === 'plans') return await pagePlans();
+    if (page === 'settings') return await pageSettings();
+    if (page === 'admin') return await pageDashboard(); // Admin Panel is only at /admin (lamp login), never in user UI
+    if (page === 'tools') return await pageTools();
+    if (page === 'tool') return await pageTool(hash.split('/')[2]);
+    if (page === 'trending') return await pageTrending();
+    if (page === 'branding') return await pageBranding();
+    if (page === 'editor') return await pageEditor();
+    if (page === 'keywords') return await pageKeywords();
+    if (page === 'aeo') return await pageAeo();
+    if (page === 'community') return await pageCommunity();
+    return await pageDashboard();
+  } catch (e) {
+    if (seq !== routeSeq) return;
+    const m2 = document.querySelector('.main-col'); if (m2) m2.style.opacity = '';
+    msg('Could not load this page: ' + e.message + ' — tap the menu item again to retry.');
+    if (!document.getElementById('msg')) app.innerHTML = `<div class="auth-wrap"><div class="card err">${esc(e.message)} <button onclick="route()">Retry</button></div></div>`;
+  }
 }
 window.addEventListener('hashchange', route);
 route();
