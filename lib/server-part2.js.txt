@@ -350,13 +350,13 @@ async function api(req, res, url) {
 
   function login(res, u, redirectTo) {
     const sid = uid();
-    db.sessions[sid] = { userId: u.id, expires: Date.now() + 30 * 24 * 3600 * 1000 };
+    db.sessions[sid] = { userId: u.id, expires: Date.now() + 90 * 24 * 3600 * 1000 };
     saveDb();
     if (redirectTo) {
-      res.writeHead(302, { Location: redirectTo, 'Set-Cookie': `dxs_session=${sid}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax` });
+      res.writeHead(302, { Location: redirectTo, 'Set-Cookie': `dxs_session=${sid}; HttpOnly; Path=/; Max-Age=${90 * 24 * 3600}; SameSite=Lax` });
       return res.end();
     }
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `dxs_session=${sid}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax` });
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `dxs_session=${sid}; HttpOnly; Path=/; Max-Age=${90 * 24 * 3600}; SameSite=Lax` });
     res.end(JSON.stringify({ user: publicUser(u) }));
   }
   // ----- Continue with Google (OAuth; credentials set in Admin Panel Settings) -----
