@@ -16,7 +16,7 @@ const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL ? '/tmp/devx-autopost-data' : path.join(ROOT, 'data'));
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const RENDER_DIR = path.join(DATA_DIR, 'renders');
-const VERSION = '1.5.5';
+const VERSION = '1.5.6';
 const BRAND = 'Dev X Sabbir';
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -95,33 +95,40 @@ function loadDb() {
 // ---------- Supabase persistence (optional, env-driven) ----------
 const SUPA_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPA_KEY = process.env.SUPABASE_SERVICE_KEY || '';
-let supaTimer = null;
+let supaChain = Promise.resolve();
 async function supaFetch(method, body) {
-  const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main', { method,
+  const r = await fetch(SUPA_URL + '/rest/v1/devx_state?on_conflict=id', { method,
     headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY, 'Content-Type': 'application/json',
       Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: body ? JSON.stringify(body) : undefined });
-  if (!r.ok) throw new Error('supabase ' + r.status);
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('supabase ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 200));
   return r;
 }
+// v1.5.6: no delayed timer (serverless freeze dropped it). Save starts now,
+// saves are serialized, and flushSupa() is awaited before any response ends.
 function supaSave() {
-  if (!SUPA_URL || !SUPA_KEY) return;
-  clearTimeout(supaTimer);
-  supaTimer = setTimeout(() => { supaFetch('POST', { id: 'main', data: db, updated_at: new Date().toISOString() }).catch(e => console.error('supabase save', e.message)); }, 400);
+  if (!SUPA_URL || !SUPA_KEY) return Promise.resolve();
+  const snapshot = JSON.parse(JSON.stringify(db));
+  supaChain = supaChain.catch(() => {}).then(() =>
+    supaFetch('POST', { id: 'main', state: snapshot, updated_at: new Date().toISOString() })
+      .catch(e => console.error('supabase save', e.message)));
+  return supaChain;
 }
+function flushSupa() { return supaChain.catch(() => {}); }
 let supaReady = Promise.resolve();
 async function supaLoad() {
   if (!SUPA_URL || !SUPA_KEY) return;
   try {
-    const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main&select=data', {
+    const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main&select=state', {
       headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY } });
-    if (!r.ok) throw new Error('supabase ' + r.status);
+    if (!r.ok) throw new Error('supabase ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 200));
     const rows = await r.json();
-    if (rows && rows[0] && rows[0].data) { db = rows[0].data; loadDb(); console.log('supabase state loaded'); }
+    if (rows && rows[0] && rows[0].state) { db = rows[0].state; loadDb(); console.log('supabase state loaded'); }
     else supaSave();
   } catch (e) { console.error('supabase load', e.message); }
 }
-function saveDb() { try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); } catch {} supaSave(); }
+function saveDb() { try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); } catch {} return supaSave(); }
 loadDb();
 supaReady = supaLoad();
 const uid = () => crypto.randomUUID();

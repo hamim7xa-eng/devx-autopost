@@ -502,6 +502,16 @@ async function adminApi(req, res, url, body) {
 // ---------- static ----------
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
+  // v1.5.6: never end a response before pending Supabase save completes
+  // (serverless instance may freeze right after the response).
+  const origEnd = res.end.bind(res);
+  let endStarted = false;
+  res.end = (...args) => {
+    if (endStarted) return res;
+    endStarted = true;
+    flushSupa().then(() => origEnd(...args), () => origEnd(...args));
+    return res;
+  };
   await supaReady;
   const url = new URL(req.url, 'http://localhost');
   try {
