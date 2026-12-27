@@ -1,0 +1,12 @@
+{
+  "description": "Dev X Sabbir AutoPost - social automation tool (Phase 1+2+3)",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "name": "devx-autopost-pro",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "version": "1.5.5"
+}

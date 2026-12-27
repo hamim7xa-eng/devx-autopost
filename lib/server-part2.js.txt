@@ -1,0 +1,505 @@
+  'video-translator': { name: 'Video Translator', phase: 3, fields: [F.link, { name: 'to', label: 'Translate to', type: 'text', value: 'Bangla' }, { name: 'text', label: 'Transcript / subtitles (paste if you have it)', type: 'textarea' }, F.extra],
+    prompt: f => `Translate/dub plan for video ${f.link} into ${f.to}. ${f.text ? 'Translate this transcript line by line keeping timestamps:\n' + f.text : 'No transcript given: give steps to extract subtitles first, then dubbing script format.'} ${f.extra || ''}` },
+  'bilibili': { name: 'Bilibili Repost Planner', phase: 3, fields: [F.link, F.language, F.extra],
+    prompt: f => `Plan a translated repost of this Bilibili video: ${f.link}. Language: ${f.language}. Output: title, description, subtitle plan, credit line for original creator. Only repost with rights/permission. ${f.extra || ''}` },
+  'emulator': { name: 'Emulator Free', phase: 3, fields: [{ name: 'game', label: 'Game / app name', type: 'text', required: true }, { name: 'seconds', label: 'Duration seconds', type: 'select', options: ['15','30','60'] }, F.language, F.extra],
+    prompt: f => `Write a ${f.seconds}s gameplay/emulator short plan in ${f.language} for ${f.game}: hook, recording shots, caption text, title, hashtags. ${f.extra || ''}` },
+  'threads-grow': { name: 'Threads Grow', phase: 3, fields: [F.topics, F.language, F.style, F.count, F.extra],
+    prompt: f => `Write ${f.count || 3} Threads posts in ${f.language}, tone ${f.style}, from topics:\n${f.topics}\nEach under 500 chars with hook. ${f.extra || ''}` },
+  'pin-affiliate': { name: 'Pin Affiliate', phase: 3, fields: [F.topic, { name: 'country', label: 'Country', type: 'text', value: 'Bangladesh' }, { name: 'price', label: 'Price range', type: 'text' }, F.count, F.extra],
+    prompt: f => `Create ${f.count || 3} Pinterest affiliate pin ideas. Niche: ${f.topic}. Country: ${f.country}. Price: ${f.price || 'any'}. Each: product angle, pin title, description, image prompt, disclosure line. ${f.extra || ''}` },
+  'pin-maker': { name: 'Pin Maker', phase: 3, fields: [{ name: 'title', label: 'Pin title', type: 'text', required: true }, { name: 'description', label: 'Description', type: 'textarea' }, F.link, { name: 'template', label: 'Template', type: 'select', options: ['Minimal','Bold','Photo','Quote'] }, F.extra],
+    prompt: f => `Design a Pinterest pin. Title: ${f.title}. Description: ${f.description || ''}. Link: ${f.link}. Template: ${f.template}. Output: layout, colours, image prompt, final title/description with keywords. ${f.extra || ''}` }
+};
+function firstLine(s) { return String(s || '').split('\n').map(x => x.trim()).filter(Boolean)[0] || 'daily content'; }
+function todayCount(userId, toolId) {
+  const day = new Date().toISOString().slice(0, 10);
+  return db.toolJobs.filter(j => j.userId === userId && j.tool === toolId && j.createdAt.slice(0, 10) === day).length;
+}
+// ---------- built-in generator (works with NO Gemini key; real usable output, not a prompt dump) ----------
+const isBn = l => /bangla|bengali|বাংলা/i.test(String(l || ''));
+const cap = s => { s = String(s || '').trim(); return s ? s[0].toUpperCase() + s.slice(1) : s; };
+const tags = t => { const w = String(t || '').toLowerCase().replace(/[^a-z0-9\u0980-\u09FF ]/g, ' ').split(/\s+/).filter(x => x.length > 2).slice(0, 4);
+  return [...new Set([...w.map(x => '#' + x.replace(/\s/g, '')), '#viral', '#trending', '#foryou'])].slice(0, 6).join(' '); };
+const topicsOf = f => String(f.topics || f.topic || '').split('\n').map(s => s.trim()).filter(Boolean);
+const num = (v, d, lo, hi) => Math.min(hi, Math.max(lo, parseInt(v) || d));
+function localToolOutput(toolId, f) {
+  const bn = isBn(f.language); const topic = cap(firstLine(f.topics || f.topic || f.headline || f.title || f.game || 'daily content'));
+  const n = num(f.count, 3, 1, 10); const L = [];
+  const hook = bn ? `থামো! ${topic} নিয়ে এই কথাটা আগে কেউ বলেনি…` : `Stop scrolling — nobody told you this about ${topic}…`;
+  switch (toolId) {
+    case 'video-automation': case 'faceless-studio': case 'shorts-generator': {
+      const secs = num(f.seconds, 45, 15, 90); const list = topicsOf(f).slice(0, n);
+      (list.length ? list : [topic]).forEach((t, i) => { L.push(`=== VIDEO ${i + 1}: ${cap(t)} (${secs}s, ${f.style || 'Story'}, voice: ${f.voice || 'Female natural'}) ===`,
+        `HOOK (0-3s): ${bn ? 'থামো! ' + cap(t) + ' — শেষটা দেখলে অবাক হবে!' : 'Stop! ' + cap(t) + ' — wait for the ending!'}`,
+        `SCENE 1 (3-${Math.round(secs * .35)}s): ${bn ? 'সমস্যাটা দেখাও — ' : 'Show the problem — '}${t}.`,
+        `SCENE 2 (${Math.round(secs * .35)}-${Math.round(secs * .7)}s): ${bn ? 'মাঝখানে টুইস্ট: যা ভেবেছিলে তা নয়, আসল কারণটা হলো…' : 'The twist: it is not what you think, the real reason is…'}`,
+        `SCENE 3 (${Math.round(secs * .7)}-${secs}s): ${bn ? 'শেষ উত্তর + প্রশ্ন: তুমি হলে কী করতে? কমেন্টে বলো।' : 'The answer + question: what would you do? Comment below.'}`,
+        `VOICEOVER: "${hook}" then read scenes 1-3 in a ${f.voice || 'natural'} voice.`,
+        `ON-SCREEN TEXT: ${cap(t)} | ${bn ? 'শেষ পর্যন্ত দেখো' : 'Watch till the end'}`,
+        `TITLE: ${cap(t)} ${bn ? '— শেষটা অবিশ্বাস্য!' : '— the ending is unbelievable!'}`,
+        `DESCRIPTION: ${cap(t)}. ${bn ? 'প্রতিদিন নতুন ভিডিও পেতে ফলো করো।' : 'Follow for a new video every day.'}`,
+        `HASHTAGS: ${tags(t)}`, ''); });
+      break; }
+    case 'shorts-maker':
+      for (let i = 1; i <= n; i++) L.push(`SHORT ${i} from ${f.link || '(paste your long video link)'}`,
+        `Cut idea: strongest ${i === 1 ? 'hook moment (first 30s)' : i === 2 ? 'emotional peak' : 'surprise / result moment'} → 25-35s vertical 9:16, face centred.`,
+        `Hook text: "${bn ? 'এই অংশটা মিস করো না!' : 'Do not miss this part!'}"  Caption: ${bn ? 'পুরো ভিডিও লিংকে' : 'Full video in the link'}  Title: ${bn ? 'সেরা মুহূর্ত' : 'Best moment'} #${i} ${tags(topic)}`, '');
+      L.push('Note: this is the cut plan. Exact cutting needs the source file — render the text version in Video Editor, or cut in CapCut using these timestamps.'); break;
+    case 'carousel-insta': case 'carousel-fb': {
+      const slides = num(f.slides, 5, 3, 8);
+      L.push(`${toolId === 'carousel-insta' ? 'INSTAGRAM' : 'FACEBOOK'} CAROUSEL: ${topic} (${slides} slides, ${f.style || 'Friendly'})`);
+      for (let i = 1; i <= slides; i++) L.push(i === 1 ? `SLIDE 1 (cover): "${topic}" — big bold text, one strong image, swipe arrow →`
+        : i === slides ? `SLIDE ${i} (CTA): "${bn ? 'সেভ করে রাখো, বন্ধুকে শেয়ার করো, ফলো করো প্রতিদিনের জন্য।' : 'Save this, share it with a friend, follow for daily posts.'}"`
+        : `SLIDE ${i}: Point ${i - 1} about ${topic} — one headline + 2 short lines + simple visual.`);
+      L.push(`CAPTION: ${topic} — ${bn ? 'সব স্লাইড দেখো, শেষটায় আসল কথাটা আছে।' : 'swipe to the last slide, that is where the real point is.'}`, `HASHTAGS: ${tags(topic)}`); break; }
+    case 'news-maker':
+      L.push(`NEWS POST (${f.template || 'Breaking'} template)`, `HEADLINE: ${cap(f.headline || topic)}`,
+        `SOURCE: ${f.source || '(add source name before posting — never post unverified news)'}`,
+        `IMAGE TEXT: ${cap(f.headline || topic)}`, `SUMMARY: ${cap(f.headline || topic)}. ${bn ? 'বিস্তারিত জানতে পুরো খবর পড়ুন। যাচাই না করে শেয়ার করবেন না।' : 'Read the full report for details. Do not share before verifying.'}`,
+        `CAPTION: ${cap(f.headline || topic)} ${tags(f.headline || topic)}`); break;
+    case 'quiz-maker': {
+      const q = num(f.questions, 5, 3, 10); L.push(`QUIZ: ${topic} (${q} questions)`);
+      for (let i = 1; i <= q; i++) L.push(`Q${i}. ${bn ? topic + ' সম্পর্কে প্রশ্ন ' + i + ' — সঠিক উত্তর কোনটা?' : 'Question ' + i + ' about ' + topic + ' — which is correct?'}`,
+        '   A) Option one   B) Option two   C) Option three   D) Option four');
+      L.push('', bn ? 'উত্তর কমেন্টে লেখো! সঠিক উত্তরগুলো পিন কমেন্টে দেওয়া হবে।' : 'Write your answers in the comments! Correct answers will be pinned.',
+        'ANSWER KEY (fill before posting): Q1=?, Q2=? … ' + tags(topic)); break; }
+    case 'alpha-blogging': {
+      const words = num(f.words, 700, 300, 3000);
+      L.push(`SEO TITLE: ${topic} — ${bn ? 'সম্পূর্ণ গাইড' : 'Complete Guide'} (${new Date().getFullYear()})`,
+        `META DESCRIPTION: ${topic}. ${bn ? 'সহজ ভাষায় সবকিছু, ধাপে ধাপে।' : 'Everything explained simply, step by step.'}`,
+        '', `# ${topic}`, '',
+        bn ? `${topic} নিয়ে অনেকেই জানতে চায়, কিন্তু সহজ করে কোথাও পাওয়া যায় না। এই লেখায় আমরা শুরু থেকে শেষ পর্যন্ত সবকিছু পরিষ্কার করে বলবো — কী, কেন, আর কীভাবে।` : `Many people want to understand ${topic}, but simple explanations are hard to find. In this article we cover everything from start to finish — what, why, and how.`,
+        '', `## ${bn ? 'কেন এটা গুরুত্বপূর্ণ' : 'Why it matters'}`,
+        bn ? `${topic} ঠিকমতো বুঝলে সময় বাঁচে, ভুল কম হয়, আর ফলাফল ভালো হয়। বেশিরভাগ মানুষ মাঝপথে থেমে যায় কারণ শুরুটা পরিষ্কার থাকে না।` : `Understanding ${topic} saves time, avoids mistakes, and gets better results. Most people quit halfway because the start is unclear.`,
+        '', `## ${bn ? 'ধাপে ধাপে কীভাবে করবে' : 'Step by step'}`,
+        `1. ${bn ? 'প্রথমে মূল বিষয়টা ঠিক করো: ' : 'Decide the main point first: '}${topic}.`,
+        `2. ${bn ? 'ছোট ছোট ধাপে এগোও, একবারে সব নয়।' : 'Move in small steps, not all at once.'}`,
+        `3. ${bn ? 'প্রতিটা ধাপ শেষে যাচাই করো ঠিক হলো কিনা।' : 'Check each step before moving on.'}`,
+        `4. ${bn ? 'ভুল হলে থামো, কারণ খুঁজো, তারপর আবার শুরু করো।' : 'If something fails, stop, find why, then restart.'}`,
+        '', `## FAQ`, `Q: ${bn ? topic + ' শিখতে কতদিন লাগবে?' : 'How long does ' + topic + ' take to learn?'}`,
+        `A: ${bn ? 'প্রতিদিন অল্প অল্প করে করলে কয়েক সপ্তাহেই ভালো ধারণা হয়ে যাবে।' : 'A little every day builds a solid base within a few weeks.'}`,
+        '', `${bn ? 'লেবেল/ট্যাগ' : 'Labels/tags'}: ${tags(topic).replace(/#/g, '')}`,
+        `(Target ~${words} words: expand each section with your own examples before publishing. Paste into Blogger/WordPress, add 2-3 images, then publish.)`); break; }
+    case 'pin-blogger':
+      for (let i = 1; i <= 3; i++) L.push(`PIN ${i}`, `Title: ${topic} ${['— Save this idea', '— Step by step', '— You will love this'][i - 1]}`,
+        `Description: ${topic}. ${bn ? 'বিস্তারিত পড়তে ক্লিক করো।' : 'Click to read the full story.'} ${f.link || ''}`,
+        `Image text: ${cap(topic)}`, `Board: ${f.board || 'Stories'}  Keywords: ${tags(topic).replace(/#/g, ', ')}`, ''); break;
+    case 'prompts-content':
+      for (let i = 1; i <= n; i++) L.push(`PROMPT PACK ${i}: ${topic}`,
+        `Use case: ${['image generation', 'video script', 'social caption'][i % 3]}`,
+        `Copy-paste prompt: "Create a ${['stunning vertical image', '30-second viral script', 'scroll-stopping caption'][i % 3]} about ${topic}. Style: ${f.style || 'cinematic, bright, detailed'}. Language: ${f.language || 'English'}. Make it original and emotional."`,
+        `Expected output: ready-to-post ${['image', 'script with hook', 'caption with hashtags'][i % 3]}.`, ''); break;
+    case 'audio-maker': case 'scripts-maker': {
+      const mins = num(f.minutes, toolId === 'audio-maker' ? 2 : 5, 1, 30);
+      L.push(`${toolId === 'audio-maker' ? 'NARRATION' : 'FULL'} SCRIPT: ${topic} (~${mins} min)`,
+        `[0:00 HOOK] ${hook}`,
+        `[0:15] ${bn ? 'আজকের গল্পটা ' + topic + ' নিয়ে। মন দিয়ে শোনো, শেষে একটা প্রশ্ন আছে।' : 'Today is about ' + topic + '. Listen closely — there is a question at the end.'}`,
+        `[${Math.max(1, Math.round(mins / 2))}:00 MIDDLE] ${bn ? 'মাঝখানে ঘটলো সবচেয়ে বড় টুইস্টটা… (এখানে ধীরে বলো, pause দাও)' : 'Then came the biggest twist… (slow down here, pause)'}`,
+        `[${mins}:00 END] ${bn ? 'তুমি হলে কী করতে? কমেন্টে জানাও। ফলো করো পরের পর্বের জন্য।' : 'What would you do? Tell me in the comments. Follow for the next part.'}`,
+        'Delivery notes: pause at every …, stress bold-feeling words, keep one breath per line.'); break; }
+    case 'music-scripts':
+      L.push(`SONG: ${topic} (${f.style || 'Friendly'})`, '[Verse 1]', bn ? `${topic} নিয়ে আমার গল্প, মনটা আজও কাঁদে,` : `My story of ${topic}, my heart still remembers,`,
+        bn ? 'তুমি ছিলে পাশে, এখন শুধু স্মৃতি থাকে।' : 'you were beside me, now only memories remain.',
+        '[Chorus]', bn ? 'ফিরে এসো, ফিরে এসো, এই মন তোমায় ডাকে,' : 'Come back, come back, this heart is calling,',
+        bn ? 'ভালোবাসা হারায় না, শুধু লুকিয়ে থাকে।' : 'love never dies, it only hides away.',
+        `[Music prompt: original ${f.style || 'emotional'} song, ${f.language || 'English'} vocals, soft piano + strings, 80 BPM]`,
+        '(Original words written for you — edit freely before recording.)'); break;
+    case 'voice-maker': {
+      const text = String(f.text || '').trim();
+      const lines = text.split(/(?<=[.!?।])\s+/).filter(Boolean);
+      L.push(`VOICE SCRIPT (${f.voice || 'Female natural'}, ${f.language || 'English'})`, '',
+        lines.map(s => s.trim() + '  [pause]').join('\n'), '',
+        'SSML:', '<speak>' + lines.map(s => s.trim().replace(/&/g, '&amp;').replace(/</g, '&lt;')).join(' <break time="400ms"/> ') + '</speak>', '',
+        'Tips: record in a quiet room, phone 20cm from mouth, one line at a time. Or paste the SSML into a TTS tool.'); break; }
+    case 'pin-prompts':
+      for (let i = 1; i <= n; i++) L.push(`PIN PROMPT ${i}`,
+        `Image prompt: "Vertical Pinterest pin, ${topic}, bright warm colours, big empty space at top for title text, photorealistic, eye-catching, 2:3 ratio"`,
+        `Pin title: ${topic} ${bn ? '— সেভ করে রাখো' : '— save this'}`, `Description: ${topic}. ${tags(topic)}`, ''); break;
+    case 'bee-tiktok': {
+      const list = topicsOf(f).slice(0, n);
+      (list.length ? list : [topic]).forEach((t, i) => L.push(`TIKTOK ${i + 1}: ${cap(t)}`,
+        `Hook (0-2s): "${bn ? 'এটা দেখলে তুমি অবাক হবে!' : 'You will not believe this!'}"`,
+        `Script: ${cap(t)} — show, do not just tell. End with a question.`,
+        `On-screen text: ${cap(t)}`, `Caption: ${cap(t)} ${tags(t)}`,
+        `Best time note: post when your audience is awake (evening 7-10pm local works for most).`, '')); break; }
+    case 'video-translator': {
+      const to = f.to || 'Bangla';
+      if (String(f.text || '').trim()) {
+        const lines = String(f.text).split('\n').filter(Boolean);
+        L.push(`DUBBING SCRIPT → ${to} (translate each line, keep timing)`, '');
+        lines.forEach((s, i) => L.push(`${i + 1}. ORIGINAL: ${s}`, `   ${to.toUpperCase()}: (translate line ${i + 1} here — add a Gemini key for automatic translation)`));
+      } else L.push(`VIDEO TRANSLATOR → ${to}`, `Video: ${f.link || '(paste link)'}`,
+        'Step 1: Open the video, turn on subtitles, copy the transcript (YouTube: ... → Open transcript).',
+        'Step 2: Paste the transcript into this tool again — you get a line-by-line dubbing script.',
+        'Step 3: Record the translated lines over the muted video, or use Voice Maker SSML in a TTS tool.',
+        'Add a Gemini key and the translation itself becomes automatic.'); break; }
+    case 'bilibili':
+      L.push(`REPOST PLAN: ${f.link || '(paste Bilibili link)'}`,
+        `New title (${f.language || 'English'}): ${topic} — ${bn ? 'অবিশ্বাস্য ভিডিও!' : 'amazing video!'}`,
+        `Description: ${bn ? 'মূল ভিডিওর কৃতিত্ব মূল নির্মাতার।' : 'Full credit to the original creator.'} Original: ${f.link || ''}`,
+        'Subtitle plan: download captions if available, translate line by line, burn in with CapCut auto-captions.',
+        'IMPORTANT: only repost with the creator\'s permission / a licence. Credit alone is not permission.'); break;
+    case 'emulator':
+      L.push(`GAMEPLAY SHORT: ${cap(f.game || topic)} (${f.seconds || 30}s)`,
+        `Hook (0-2s): "${bn ? 'এই মুভটা দেখো!' : 'Watch this move!'}"`,
+        'Shots: 1) best moment first  2) build-up  3) result/reaction close-up.',
+        `Caption text: ${cap(f.game || topic)} ${tags(f.game || topic)}`,
+        `Title: ${cap(f.game || topic)} — ${bn ? 'সেরা মুহূর্ত!' : 'best moment!'}`,
+        'Record with your emulator recorder / phone screen record, crop 9:16, add captions in CapCut.'); break;
+    case 'threads-grow': {
+      const list = topicsOf(f).slice(0, n);
+      (list.length ? list : [topic]).forEach((t, i) => L.push(`THREADS POST ${i + 1} (${f.style || 'Friendly'})`,
+        `${cap(t)} — ${bn ? 'একটা কথা বলি? বেশিরভাগ মানুষ এটা জানে না। তুমি জানতে?' : 'can I tell you something? Most people do not know this. Did you?'}`,
+        tags(t), '')); break; }
+    case 'pin-affiliate':
+      for (let i = 1; i <= n; i++) L.push(`AFFILIATE PIN ${i}: ${topic} (${f.country || 'Bangladesh'}${f.price ? ', ' + f.price : ''})`,
+        `Angle: ${['problem → product solution', 'before/after', 'top pick under budget'][i % 3]}`,
+        `Pin title: ${topic} — ${bn ? 'কম দামে সেরাটা' : 'best value pick'}`,
+        `Description: ${topic}. Check price and reviews before buying. ${tags(topic)}`,
+        `Image prompt: "Bright product photo of ${topic}, clean background, price badge space, vertical 2:3"`,
+        'Disclosure (required): This pin contains an affiliate link — I may earn a commission at no extra cost to you.', ''); break;
+    case 'pin-maker':
+      L.push(`PIN DESIGN (${f.template || 'Minimal'} template)`, `Title: ${cap(f.title || topic)}`,
+        `Description: ${f.description || topic} ${f.link || ''}`,
+        `Layout: title top third in bold, image centre, small brand strip at bottom. Colours: warm cream background, dark text, one accent colour.`,
+        `Image prompt: "Vertical 2:3 Pinterest pin about ${f.title || topic}, ${String(f.template || 'minimal').toLowerCase()} style, bright, clean, space for title text at top"`,
+        `Keywords: ${tags(f.title || topic).replace(/#/g, ', ')}`); break;
+    default:
+      L.push(topic, hook, tags(topic));
+  }
+  if (f.extra) L.push('', 'Your extra instructions noted: ' + f.extra);
+  return L.join('\n').trim();
+}
+function localCaption(topic, language, tone, hashtags) {
+  const bn = isBn(language); const t = cap(topic);
+  const body = bn ? `${t} — একটা কথা মনে রেখো, ছোট ছোট পদক্ষেপই একদিন বড় সাফল্য আনে। আজ থেকে শুরু করো, থেমো না। তোমার মতামত কমেন্টে জানাও!`
+    : `${t} — remember, small steps every day become big results. Start today and do not stop. Tell me your thoughts in the comments!`;
+  return hashtags ? body + '\n' + tags(topic) : body;
+}
+function localReelScript(article, language, seconds, kind) {
+  const bn = isBn(language); const title = article.title || 'Story';
+  const sum = String(article.summary || '').slice(0, 220);
+  return ['SCRIPT:',
+    bn ? `হুক: থামো! "${title}" — শেষটা শুনলে অবাক হবে!` : `HOOK: Stop! "${title}" — the ending will surprise you!`,
+    sum ? (bn ? `গল্প: ${sum}` : `STORY: ${sum}`) : '',
+    bn ? `কিন্তু এরপর যা হলো… সেটা জানতে পুরো গল্পটা পড়ো, লিংক প্রথম কমেন্টে! (${seconds || 20} সেকেন্ড, ${kind || 'Auto'})`
+       : `But what happened next… read the full story, link in the first comment! (${seconds || 20}s, ${kind || 'Auto'})`,
+    '', 'CAPTION:', `${title} ${tags(title)}`].filter(Boolean).join('\n');
+}
+
+async function runTool(user, toolId, fields) {
+  const def = TOOLS[toolId];
+  if (!def) throw new Error('Unknown tool');
+  if (db.settings.toolsOff && db.settings.toolsOff[toolId]) throw new Error(def.name + ' is currently OFF by admin');
+  if (def.daily && todayCount(user.id, toolId) >= planOf(user)[def.daily]) throw new Error('Daily plan limit reached for ' + def.name);
+  const active = db.toolJobs.filter(j => j.userId === user.id && j.tool === toolId && ['waiting','ready'].includes(j.status)).length;
+  if (active >= planOf(user).automationsPerTool * 10) throw new Error('Too many open jobs for this tool — finish/delete some first');
+  for (const fld of def.fields) if (fld.required && !String(fields[fld.name] || '').trim()) throw new Error(fld.label + ' is required');
+  const job = { id: uid(), userId: user.id, tool: toolId, toolName: def.name, fields, status: 'waiting', output: '', note: '', createdAt: now(), updatedAt: now() };
+  db.toolJobs.unshift(job); saveDb();
+  const ai = await geminiGenerate(user, def.prompt(fields));
+  if (ai) { job.status = 'ready'; job.output = ai; job.note = 'Generated with your Gemini key. Review before posting.'; }
+  else {
+    job.status = 'ready';
+    job.output = localToolOutput(toolId, fields);
+    const hasKey = db.geminiKeys.some(k => k.userId === user.id);
+    job.note = hasKey ? 'Gemini key did not respond — built-in generator output (ready to use). Check your key in Gemini page.'
+                      : 'Built-in generator output — ready to use. Add a free Gemini key for full AI generation.';
+  }
+  job.updatedAt = now(); saveDb();
+  notify(user.id, def.name + ' ready', job.note, 'automation');
+  return job;
+}
+// reel / editor rendering with ffmpeg (if present on host)
+function wrapText(s, n) {
+  const words = String(s || '').split(/\s+/); const lines = []; let cur = '';
+  for (const w of words) { if ((cur + ' ' + w).trim().length > n) { lines.push(cur.trim()); cur = w; } else cur += ' ' + w; }
+  if (cur.trim()) lines.push(cur.trim());
+  return lines.slice(0, 14).join('\n');
+}
+function renderVideo({ title, body, seconds, ratio, bg, fg, brandText }) {
+  return new Promise((resolve, reject) => {
+    const secs = Math.min(60, Math.max(3, Number(seconds) || 15));
+    const [w, h] = ratio === '16:9' ? [1280, 720] : ratio === '1:1' ? [1080, 1080] : [720, 1280];
+    const id = uid(); const txtFile = path.join(RENDER_DIR, id + '.txt');
+    const outFile = path.join(RENDER_DIR, id + '.mp4');
+    const text = wrapText(title || '', 22) + '\n\n' + wrapText(body || '', 30) + (brandText ? '\n\n' + brandText : '');
+    fs.writeFileSync(txtFile, text);
+    const fontCandidates = ['/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf','/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf','C:/Windows/Fonts/arialbd.ttf','C:/Windows/Fonts/arial.ttf'];
+    const font = fontCandidates.find(p => fs.existsSync(p)) || '';
+    const vf = `drawtext=${font ? 'fontfile=' + font.replace(/:/g, '\\:') + ':' : ''}textfile=${txtFile}:fontcolor=${fg || 'white'}:fontsize=${w > h ? 40 : 44}:x=(w-text_w)/2:y=(h-text_h)/2:line_spacing=14`;
+    execFile('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=${bg || '0x0b1220'}:s=${w}x${h}:r=30:d=${secs}`,
+      '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+      '-vf', vf, '-t', String(secs), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', outFile],
+      { timeout: 120000 }, (err, stdout, stderr) => {
+        try { fs.unlinkSync(txtFile); } catch {}
+        if (err) return reject(new Error('Render failed (ffmpeg needed on host): ' + String(stderr || err.message).slice(-300)));
+        resolve({ file: id + '.mp4', url: '/renders/' + id + '.mp4', seconds: secs, width: w, height: h });
+      });
+  });
+}
+const trendCache = {}; const kwCache = {};
+async function trending(country) {
+  const geo = (country || 'BD').toUpperCase().slice(0, 2);
+  const r = await fetch('https://trends.google.com/trending/rss?geo=' + geo, { headers: { 'User-Agent': 'DevX-AutoPost-Pro/' + VERSION }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) { if (trendCache[geo]) return trendCache[geo]; throw new Error('Google Trends is busy right now (HTTP ' + r.status + ') — try again in a minute.'); }
+  const xml = await r.text();
+  const out = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 20).map(m => {
+    const it = m[1];
+    const pick = t => { const x = it.match(new RegExp('<' + t + '[^>]*>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</' + t + '>')); return x ? stripTags(x[1]) : ''; };
+    return { title: pick('title'), traffic: pick('ht:approx_traffic'), link: pick('link'), published: pick('pubDate') };
+  }).filter(x => x.title);
+  if (out.length) trendCache[geo] = out;
+  return out;
+}
+async function keywordIdeas(seed) {
+  const r = await fetch('https://suggestqueries.google.com/complete/search?client=firefox&q=' + encodeURIComponent(seed), { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) { if (kwCache[seed]) return kwCache[seed]; throw new Error('Google suggestions busy (HTTP ' + r.status + ') — try again in a minute.'); }
+  const j = await r.json();
+  const out = (j[1] || []).map(k => ({ keyword: k, note: 'Live Google suggestion.' }));
+  if (out.length) kwCache[seed] = out;
+  return out;
+}
+async function aeoCheck(url) {
+  if (!/^https?:\/\//.test(url)) throw new Error('Enter a full https:// URL');
+  const r = await fetch(url, { headers: { 'User-Agent': 'DevX-AutoPost-Pro/' + VERSION }, signal: AbortSignal.timeout(20000), redirect: 'follow' });
+  const html = await r.text();
+  const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
+  const meta = /<meta[^>]+name=["']description["']/i.test(html);
+  const h1 = (html.match(/<h1[\s>]/gi) || []).length;
+  const schema = /application\/ld\+json/i.test(html);
+  const words = stripTags(html.replace(/<script[\s\S]*?<\/script>/gi, ' ')).split(/\s+/).filter(Boolean).length;
+  const checks = [
+    ['Title tag', !!title.trim(), stripTags(title).slice(0, 120)],
+    ['Meta description', meta, meta ? 'present' : 'missing'],
+    ['Single H1', h1 === 1, h1 + ' H1 found'],
+    ['Structured data (JSON-LD)', schema, schema ? 'present' : 'missing'],
+    ['Content depth 300+ words', words >= 300, words + ' words'],
+    ['HTTPS', url.startsWith('https://'), url.split('/')[0]]
+  ];
+  const score = Math.round(checks.filter(c => c[1]).length / checks.length * 100);
+  return { url, httpStatus: r.status, score, checks: checks.map(([name, ok, detail]) => ({ name, ok, detail })),
+    fixes: checks.filter(c => !c[1]).map(c => 'Fix: ' + c[0] + ' (' + c[2] + ')') };
+}
+
+
+// ---------- API ----------
+async function api(req, res, url) {
+  const p = url.pathname;
+  const method = req.method;
+  const body = method === 'POST' ? await readBody(req, p === '/api/admin/update-upload' ? 40e6 : 2e6) : {};
+  const user = currentUser(req);
+  const needAuth = () => { if (!user) { send(res, 401, { error: 'Login required' }); return true; } return false; };
+
+  if (p === '/api/health' || p === '/api/config') res.setHeader('Access-Control-Allow-Origin', '*');
+  if (p === '/api/health') return send(res, 200, { ok: true, app: 'DevX AutoPost', brand: db.settings.brandName || BRAND, version: VERSION });
+  if (p === '/api/config') { res.setHeader('Cache-Control', 'public, max-age=30'); return send(res, 200, publicConfig()); }
+  if (p === '/api/plans') return send(res, 200, Object.assign({ plans: effectivePlans(), platforms: PLATFORMS }, publicConfig()));
+  if (p === '/api/community-public') return send(res, 200, { entries: db.community.slice(0, 60).map(e => ({ id: e.id, owner: e.owner, name: e.name, url: e.url, category: e.category, description: e.description, createdAt: e.createdAt })) });
+  if (p === '/api/public/stats' || p === '/api/public/site') {
+    const videoTools = ['video-automation','shorts-maker','shorts-generator','faceless-studio','video-translator','editor','reel-render','bee-tiktok','emulator'];
+    const real = { users: db.users.length, posts: db.posts.length,
+      postsSent: db.posts.filter(x => x.status === 'sent').length,
+      videos: db.toolJobs.filter(j => videoTools.includes(j.tool) || String(j.output || '').endsWith('.mp4')).length,
+      articles: db.usedArticles.length + db.toolJobs.filter(j => j.tool === 'alpha-blogging').length,
+      automations: db.automations.length, blogs: db.sources.length,
+      accounts: db.accounts.length, communityPosts: db.community.length,
+      toolJobs: db.toolJobs.length, tools: Object.keys(TOOLS).length + CORE_TOOLS.length,
+      countries: new Set(db.users.map(u => (u.country || '').trim().toLowerCase()).filter(Boolean)).size };
+    const base = db.settings.statsBase || {}, peak = db.settings.statsPeak || {};
+    const stats = { ...real };
+    for (const k of ['users','articles','postsSent','videos','communityPosts','countries']) {
+      stats[k] = Math.max(Number(peak[k]) || 0, (Number(base[k]) || 0) + (real[k] || 0));
+      if (stats[k] !== peak[k]) { peak[k] = stats[k]; }
+    }
+    db.settings.statsPeak = peak; saveDb();
+    stats.base = base; stats.real = real;
+    if (p === '/api/public/stats') return send(res, 200, { stats, version: VERSION });
+    return send(res, 200, { stats, plans: effectivePlans(), platforms: PLATFORMS, config: publicConfig(),
+      tools: allToolsList() });
+  }
+  // ----- separate admin auth (lamp login) -----
+  const adminSid = ((req.headers.cookie || '').match(/dxs_admin=([a-f0-9-]+)/) || [])[1];
+  const isAdmin = !!(adminSid && db.adminSessions[adminSid] && db.adminSessions[adminSid].expires > Date.now());
+  if (p === '/api/admin-auth/status') return send(res, 200, { setup: !db.adminAuth.passwordHash, loggedIn: isAdmin, config: publicConfig() });
+  if (p === '/api/admin-auth/setup' && method === 'POST') {
+    if (db.adminAuth.passwordHash) return send(res, 409, { error: 'Admin password already set. Log in instead.' });
+    if (!body.password || String(body.password).length < 6) return send(res, 400, { error: 'Admin password must be 6+ chars' });
+    db.adminAuth.passwordHash = hashPassword(String(body.password)); logEvent('admin', 'Admin password set (first setup)');
+    const sid = uid(); db.adminSessions[sid] = { expires: Date.now() + 7 * 24 * 3600 * 1000 }; saveDb();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `dxs_admin=${sid}; HttpOnly; Path=/; Max-Age=${7 * 24 * 3600}; SameSite=Lax` });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+  if (p === '/api/admin-auth/login' && method === 'POST') {
+    if (!db.adminAuth.passwordHash) return send(res, 409, { error: 'Set admin password first (setup)' });
+    if (!verifyPassword(String(body.password || ''), db.adminAuth.passwordHash)) { logEvent('error', 'Failed admin login'); saveDb(); return send(res, 401, { error: 'Wrong admin password' }); }
+    const sid = uid(); db.adminSessions[sid] = { expires: Date.now() + 7 * 24 * 3600 * 1000 }; logEvent('admin', 'Admin logged in'); saveDb();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `dxs_admin=${sid}; HttpOnly; Path=/; Max-Age=${7 * 24 * 3600}; SameSite=Lax` });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+  if (p === '/api/admin-auth/logout' && method === 'POST') {
+    if (adminSid) delete db.adminSessions[adminSid]; saveDb();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'dxs_admin=; HttpOnly; Path=/; Max-Age=0' });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+  if (p.startsWith('/api/admin/')) {
+    if (!isAdmin) return send(res, 401, { error: 'Admin login required' });
+    return adminApi(req, res, url, body);
+  }
+
+  function login(res, u, redirectTo) {
+    const sid = uid();
+    db.sessions[sid] = { userId: u.id, expires: Date.now() + 30 * 24 * 3600 * 1000 };
+    saveDb();
+    if (redirectTo) {
+      res.writeHead(302, { Location: redirectTo, 'Set-Cookie': `dxs_session=${sid}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax` });
+      return res.end();
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `dxs_session=${sid}; HttpOnly; Path=/; Max-Age=${30 * 24 * 3600}; SameSite=Lax` });
+    res.end(JSON.stringify({ user: publicUser(u) }));
+  }
+  // ----- Continue with Google (OAuth; credentials set in Admin Panel Settings) -----
+  if (p === '/api/auth/google' && method === 'GET') {
+    const g = googleCreds();
+    if (!g.configured) {
+      res.writeHead(302, { Location: '/app#/login?google=not-configured' }); return res.end();
+    }
+    const state = crypto.randomBytes(24).toString('hex');
+    db.oauthStates[state] = { expires: Date.now() + 10 * 60 * 1000 };
+    for (const k of Object.keys(db.oauthStates)) if (db.oauthStates[k].expires < Date.now()) delete db.oauthStates[k];
+    saveDb();
+    const qs = new URLSearchParams({ client_id: g.clientId, redirect_uri: siteBase(req) + '/api/auth/google/callback',
+      response_type: 'code', scope: 'openid email profile', state, prompt: 'select_account' });
+    res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth?' + qs.toString() });
+    return res.end();
+  }
+  if (p === '/api/auth/google/callback' && method === 'GET') {
+    const failTo = msg => { res.writeHead(302, { Location: '/app#/login?error=' + encodeURIComponent(msg) }); res.end(); };
+    try {
+      const g = googleCreds();
+      const code = url.searchParams.get('code'), state = url.searchParams.get('state');
+      if (!g.configured) return failTo('Google sign-in is temporarily unavailable — please use email login.');
+      if (!code || !state || !db.oauthStates[state] || db.oauthStates[state].expires < Date.now()) return failTo('Google login expired — try again');
+      delete db.oauthStates[state]; saveDb();
+      const secret = g.secret;
+      if (!secret) return failTo('Google sign-in is temporarily unavailable — please use email login.');
+      const tr = await fetch('https://oauth2.googleapis.com/token', { method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ code, client_id: g.clientId, client_secret: secret,
+          redirect_uri: siteBase(req) + '/api/auth/google/callback', grant_type: 'authorization_code' }),
+        signal: AbortSignal.timeout(20000) });
+      const tj = await tr.json().catch(() => ({}));
+      if (!tr.ok || !tj.access_token) return failTo('Google sign-in failed — please try again or use email login.');
+      const ur = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        headers: { Authorization: 'Bearer ' + tj.access_token }, signal: AbortSignal.timeout(20000) });
+      const profile = await ur.json().catch(() => ({}));
+      if (!ur.ok || !profile.email) return failTo('Google did not return an email — try again');
+      if (profile.email_verified === false) return failTo('Google email is not verified');
+      let u = db.users.find(x => x.googleId && x.googleId === profile.sub)
+        || db.users.find(x => x.email.toLowerCase() === String(profile.email).toLowerCase());
+      if (!u) {
+        if (db.settings.registration === false && db.users.length) return failTo('Registration is currently OFF by admin');
+        if (db.settings.maintenance && db.users.length) return failTo(db.settings.maintenanceMessage || 'Maintenance');
+        const isFirst = db.users.length === 0;
+        u = { id: uid(), name: profile.name || String(profile.email).split('@')[0], email: profile.email,
+          passwordHash: hashPassword(crypto.randomBytes(24).toString('hex')), plan: 'free',
+          role: isFirst ? 'admin' : 'user', blocked: false, lastLogin: now(), timezone: 'Asia/Dhaka',
+          createdAt: now(), googleId: profile.sub, avatar: profile.picture || '' };
+        db.users.push(u);
+        notify(u.id, 'Welcome to DevX AutoPost', 'You signed up with Google. Connect an account and add a Gemini key to start automating.');
+        logEvent('user', 'New user (Google): ' + u.email);
+      } else {
+        if (!u.googleId) { u.googleId = profile.sub; logEvent('user', 'Google linked to existing account: ' + u.email); }
+        if (profile.picture && !u.avatar) u.avatar = profile.picture;
+      }
+      if (u.blocked) return failTo('Your account is blocked by admin. Contact support.');
+      if (db.settings.maintenance && u.role !== 'admin') return failTo(db.settings.maintenanceMessage || 'Maintenance');
+      u.lastLogin = now(); saveDb();
+      return login(res, u, '/app#/dashboard');
+    } catch (e) { return failTo('Google sign-in error: ' + e.message); }
+  }
+  // ----- Forgot password -----
+  if (p === '/api/auth/forgot' && method === 'POST') {
+    const email = String(body.email || '').trim();
+    if (!email) return send(res, 400, { error: 'Enter your account email' });
+    const u = db.users.find(x => x.email.toLowerCase() === email.toLowerCase());
+    const smtp = db.settings.smtp || {};
+    const smtpReady = !!(smtp.host && smtp.user && smtp.encPass);
+    if (u && !u.blocked) {
+      const token = crypto.randomBytes(32).toString('hex');
+      const resetUrl = siteBase(req) + '/app#/reset?token=' + token;
+      db.passwordResets = (db.passwordResets || []).filter(r => r.userId !== u.id || r.used);
+      db.passwordResets.unshift({ id: uid(), userId: u.id, email: u.email, tokenHash: sha256(token),
+        resetUrl, expires: Date.now() + 60 * 60 * 1000, used: false, createdAt: now() });
+      db.passwordResets = db.passwordResets.slice(0, 100);
+      saveDb();
+      if (smtpReady) {
+        try {
+          await sendMail({ to: u.email, subject: 'Reset your DevX AutoPost password',
+            text: 'Hi ' + u.name + ',\n\nReset your password (link valid 1 hour):\n' + resetUrl +
+              '\n\nIf you did not ask for this, ignore this email.\n— Dev X Sabbir' });
+          logEvent('password-reset', 'Reset email sent to ' + u.email);
+        } catch (e) {
+          logEvent('password-reset', 'Reset email FAILED for ' + u.email + ' (' + e.message + '). Manual reset link: ' + resetUrl);
+        }
+      } else {
+        logEvent('password-reset', 'Reset link for ' + u.email + ' (SMTP not configured — send manually): ' + resetUrl);
+      }
+      saveDb();
+    }
+    return send(res, 200, { ok: true, smtpConfigured: smtpReady, message: smtpReady
+      ? 'If an account exists for this email, a reset link has been sent. Check inbox/spam. Link valid 1 hour.'
+      : 'If an account exists for this email, a reset link was created. Check your inbox, or contact support if it does not arrive.' });
+  }
+  if (p === '/api/auth/reset' && method === 'POST') {
+    const token = String(body.token || ''), pw = String(body.newPassword || '');
+    if (!token || pw.length < 6) return send(res, 400, { error: 'Reset link + new password (6+ chars) required' });
+    const rec = (db.passwordResets || []).find(r => r.tokenHash === sha256(token) && !r.used);
+    if (!rec) return send(res, 400, { error: 'Reset link is invalid or already used. Request a new one.' });
+    if (rec.expires < Date.now()) return send(res, 400, { error: 'Reset link expired (1 hour). Request a new one.' });
+    const u = db.users.find(x => x.id === rec.userId);
+    if (!u) return send(res, 400, { error: 'Account not found' });
+    u.passwordHash = hashPassword(pw); rec.used = true; rec.resetUrl = '';
+    for (const k of Object.keys(db.sessions)) if (db.sessions[k].userId === u.id) delete db.sessions[k];
+    logEvent('password-reset', 'Password reset completed for ' + u.email); saveDb();
+    return send(res, 200, { ok: true, message: 'Password changed. Now log in with your new password.' });
+  }
+  if (p === '/api/auth/signup' && method === 'POST') {
+    if (db.settings.registration === false && db.users.length) return send(res, 403, { error: 'Registration is currently OFF by admin' });
+    if (db.settings.maintenance && db.users.length) return send(res, 503, { error: db.settings.maintenanceMessage || 'Maintenance' });
+    const { name, email, password } = body;
+    if (!name || !email || !password || password.length < 6) return send(res, 400, { error: 'Name, email and password (6+ chars) required' });
+    if (db.users.some(u => u.email.toLowerCase() === email.toLowerCase())) return send(res, 409, { error: 'Email already registered' });
+    const isFirst = db.users.length === 0;
+    const u = { id: uid(), name, email, passwordHash: hashPassword(password), plan: 'free', role: isFirst ? 'admin' : 'user', blocked: false, lastLogin: now(), timezone: 'Asia/Dhaka', createdAt: now() }; logEvent('user', 'New user: ' + email);
+    db.users.push(u); notify(u.id, 'Welcome to DevX AutoPost', 'Connect an account and add a Gemini key to start automating.');
+    saveDb(); return login(res, u);
+  }
+  if (p === '/api/auth/login' && method === 'POST') {
+    const u = db.users.find(x => x.email.toLowerCase() === String(body.email || '').toLowerCase());
+    if (!u || !verifyPassword(String(body.password || ''), u.passwordHash)) return send(res, 401, { error: 'Wrong email or password' });
+    if (u.blocked) return send(res, 403, { error: 'Your account is blocked by admin. Contact support.' });
+    if (db.settings.maintenance && u.role !== 'admin') return send(res, 503, { error: db.settings.maintenanceMessage || 'Maintenance' });
+    u.lastLogin = now(); return login(res, u);
+  }
+  if (p === '/api/auth/logout' && method === 'POST') {
+    const m = (req.headers.cookie || '').match(/dxs_session=([a-f0-9-]+)/);
+    if (m) delete db.sessions[m[1]];
+    saveDb();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'dxs_session=; HttpOnly; Path=/; Max-Age=0' });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+  if (needAuth()) return;
+  if (user.blocked) return send(res, 403, { error: 'Your account is blocked by admin.' });
+  if (db.settings.maintenance && user.role !== 'admin' && p !== '/api/me' && p !== '/api/auth/logout')
+    return send(res, 503, { error: db.settings.maintenanceMessage || 'Maintenance', maintenance: true });
+  if (p === '/api/me') return send(res, 200, { user: publicUser(user), plan: planOf(user), config: publicConfig() });
+  if (false && p === '/api/me') return send(res, 200, { user: publicUser(user), plan: planOf(user) });
+
+  if (p === '/api/settings' && method === 'POST') {
+    if (body.name) user.name = body.name;
+    if (body.timezone) user.timezone = body.timezone;
+    if (body.country !== undefined) user.country = String(body.country).slice(0, 60);
+    if (body.theme !== undefined || body.notif !== undefined) {
+      user.prefs = userPrefs(user);

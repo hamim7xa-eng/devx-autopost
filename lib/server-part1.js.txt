@@ -1,0 +1,656 @@
+// Dev X Sabbir — AutoPost v1.0.0 (Phase 1)
+// 100% original code. Zero dependencies: Node >=18 built-ins only.
+// Local JSON store for v1; Supabase migration documented in README.md.
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const net = require('net');
+const tls = require('tls');
+const { execFile } = require('child_process');
+const zlib = require('zlib');
+
+const PORT = process.env.PORT || 4173;
+const ROOT = __dirname;
+const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL ? '/tmp/devx-autopost-data' : path.join(ROOT, 'data'));
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+const RENDER_DIR = path.join(DATA_DIR, 'renders');
+const VERSION = '1.5.5';
+const BRAND = 'Dev X Sabbir';
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(RENDER_DIR, { recursive: true });
+
+// ---------- encryption (AES-256-GCM) for tokens / API keys ----------
+function loadKey() {
+  if (process.env.ENCRYPTION_KEY) return crypto.createHash('sha256').update(process.env.ENCRYPTION_KEY).digest();
+  const kf = path.join(DATA_DIR, '.local-key');
+  if (!fs.existsSync(kf)) fs.writeFileSync(kf, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+  return Buffer.from(fs.readFileSync(kf, 'utf8').trim(), 'hex');
+}
+const ENC_KEY = loadKey();
+function encrypt(plain) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', ENC_KEY, iv);
+  const enc = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]);
+  return [iv.toString('base64'), c.getAuthTag().toString('base64'), enc.toString('base64')].join('.');
+}
+function decrypt(blob) {
+  try {
+    const [iv, tag, enc] = String(blob).split('.').map(s => Buffer.from(s, 'base64'));
+    const d = crypto.createDecipheriv('aes-256-gcm', ENC_KEY, iv);
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(enc), d.final()]).toString('utf8');
+  } catch { return null; }
+}
+const mask = v => !v ? '' : (v.length <= 8 ? '••••' : v.slice(0, 4) + '••••' + v.slice(-4));
+
+// ---------- password hashing (scrypt) ----------
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
+}
+function verifyPassword(pw, stored) {
+  try {
+    const [salt, hash] = stored.split(':');
+    return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), crypto.scryptSync(pw, salt, 64));
+  } catch { return false; }
+}
+
+// ---------- store ----------
+const PLANS = {
+  free:  { name: 'Free',  price: 0,  accountsPerPlatform: 3,  blogs: 4,  automationsPerTool: 3,  videosPerDay: 5,  shortsPerDay: 5,  ads: true },
+  basic: { name: 'Basic', price: 5,  accountsPerPlatform: 10, blogs: 10, automationsPerTool: 10, videosPerDay: 15, shortsPerDay: 15, ads: false },
+  pro:   { name: 'Pro',   price: 10, accountsPerPlatform: 20, blogs: 25, automationsPerTool: 25, videosPerDay: 30, shortsPerDay: 30, ads: false }
+};
+const PLATFORMS = ['facebook','instagram','x','threads','pinterest','telegram','tiktok','youtube','dailymotion','bluesky'];
+let db;
+function loadDb() {
+  if (!db && fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { db = null; } }
+  if (!db) db = { users: [], sessions: {}, accounts: [], geminiKeys: [], sources: [], automations: [], posts: [], notifications: [], usedArticles: [], settings: {} };
+  for (const k of ['users','accounts','geminiKeys','sources','automations','posts','notifications','usedArticles','branding','toolJobs','community','broadcasts','logs','passwordResets']) db[k] = db[k] || [];
+  db.sessions = db.sessions || {}; db.adminSessions = db.adminSessions || {}; db.adminAuth = db.adminAuth || {}; db.oauthStates = db.oauthStates || {};
+  db.settings = Object.assign({ announcement: '', brandName: BRAND, logoUrl: '', channelName: '', channelUrl: '', supportUrl: '', buyUrl: '',
+    maintenance: false, maintenanceMessage: 'Site is under maintenance. Please come back soon.', registration: true,
+    toolsOff: {}, plansOverride: {}, siteUrl: '',
+    google: { clientId: '', encClientSecret: '' },
+    youtube: { channelName: 'The StoryVerse', channelUrl: 'https://www.youtube.com/@TheStoryVerseShort', videos: [] },
+    push: { publicKey: '', encPrivateKey: '', subject: 'mailto:admin@example.com' },
+    smtp: { host: '', port: 587, secure: false, user: '', encPass: '', from: '' },
+    update: { latestVersion: '', message: '', downloadUrl: '', displayVersion: '' },
+    statsBase: { users: 0, articles: 0, postsSent: 0, videos: 0, communityPosts: 0, countries: 0 },
+    statsPeak: {} }, db.settings || {});
+  db.settings.google = Object.assign({ clientId: '', encClientSecret: '' }, db.settings.google || {});
+  db.settings.smtp = Object.assign({ host: '', port: 587, secure: false, user: '', encPass: '', from: '' }, db.settings.smtp || {});
+  db.settings.update = Object.assign({ latestVersion: '', message: '', downloadUrl: '', displayVersion: '' }, db.settings.update || {});
+  db.settings.toolsOff = db.settings.toolsOff || {}; db.settings.plansOverride = db.settings.plansOverride || {};
+  db.settings.youtube = Object.assign({ channelName: 'The StoryVerse', channelUrl: 'https://www.youtube.com/@TheStoryVerseShort', videos: [] }, db.settings.youtube || {});
+  if (!Array.isArray(db.settings.youtube.videos)) db.settings.youtube.videos = [];
+  db.settings.push = Object.assign({ publicKey: '', encPrivateKey: '', subject: 'mailto:admin@example.com' }, db.settings.push || {});
+  db.pushSubs = db.pushSubs || [];
+  db.settings.statsBase = Object.assign({ users: 0, articles: 0, postsSent: 0, videos: 0, communityPosts: 0, countries: 0 }, db.settings.statsBase || {});
+  db.settings.statsPeak = db.settings.statsPeak || {};
+}
+// ---------- Supabase persistence (optional, env-driven) ----------
+const SUPA_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+const SUPA_KEY = process.env.SUPABASE_SERVICE_KEY || '';
+let supaTimer = null;
+async function supaFetch(method, body) {
+  const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main', { method,
+    headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY, 'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: body ? JSON.stringify(body) : undefined });
+  if (!r.ok) throw new Error('supabase ' + r.status);
+  return r;
+}
+function supaSave() {
+  if (!SUPA_URL || !SUPA_KEY) return;
+  clearTimeout(supaTimer);
+  supaTimer = setTimeout(() => { supaFetch('POST', { id: 'main', data: db, updated_at: new Date().toISOString() }).catch(e => console.error('supabase save', e.message)); }, 400);
+}
+let supaReady = Promise.resolve();
+async function supaLoad() {
+  if (!SUPA_URL || !SUPA_KEY) return;
+  try {
+    const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main&select=data', {
+      headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY } });
+    if (!r.ok) throw new Error('supabase ' + r.status);
+    const rows = await r.json();
+    if (rows && rows[0] && rows[0].data) { db = rows[0].data; loadDb(); console.log('supabase state loaded'); }
+    else supaSave();
+  } catch (e) { console.error('supabase load', e.message); }
+}
+function saveDb() { try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); } catch {} supaSave(); }
+loadDb();
+supaReady = supaLoad();
+const uid = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+function effectivePlans() { const out = {}; for (const k of Object.keys(PLANS)) out[k] = Object.assign({}, PLANS[k], (db.settings.plansOverride || {})[k] || {}); return out; }
+const planOf = u => effectivePlans()[u.plan] || effectivePlans().free;
+function publicConfig() { const st = db.settings; return { brandName: st.brandName || BRAND, logoUrl: st.logoUrl || '', channelName: st.channelName || '', channelUrl: st.channelUrl || '',
+  supportUrl: st.supportUrl || '', buyUrl: st.buyUrl || '', announcement: st.announcement || '', maintenance: !!st.maintenance,
+  maintenanceMessage: st.maintenanceMessage || '', registration: st.registration !== false, version: VERSION,
+  displayVersion: (st.update && st.update.displayVersion) || VERSION, update: st.update || {},
+  googleConfigured: googleCreds().configured,
+  youtube: youtubeView(), pushPublicKey: (st.push && st.push.publicKey) || '' }; }
+function youtubeView() {
+  const yt = db.settings.youtube || {};
+  return { channelName: yt.channelName || 'The StoryVerse',
+    channelUrl: yt.channelUrl || 'https://www.youtube.com/@TheStoryVerseShort',
+    videos: (yt.videos || []).slice(0, 12).map(v => ({ id: v.id || '', title: v.title || 'Watch on YouTube', meta: v.meta || '',
+      url: v.url || (v.id ? 'https://www.youtube.com/watch?v=' + v.id : ''),
+      thumb: v.id ? 'https://i.ytimg.com/vi/' + v.id + '/hqdefault.jpg' : '' })) };
+}
+function parseYoutubeVideos(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    const t = line.trim(); if (!t) continue;
+    const parts = t.split('|').map(x => x.trim());
+    let title = '', ref = t, meta = '';
+    if (parts.length > 1) { title = parts[0]; ref = parts[1]; meta = parts.slice(2).join(' · ').trim(); }
+    let id = '';
+    const m = ref.match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/) || ref.match(/^([A-Za-z0-9_-]{11})$/);
+    if (m) id = m[1];
+    const url = /^https?:\/\//.test(ref) ? ref : (id ? 'https://www.youtube.com/watch?v=' + id : '');
+    if (!url && !id) continue;
+    out.push({ id, title: title || 'Watch on YouTube', url, meta });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+function adminSettingsView() {
+  const st = JSON.parse(JSON.stringify(db.settings || {}));
+  const g = st.google || {}, sm = st.smtp || {};
+  st.google = { clientId: g.clientId || '', clientSecretSet: !!g.encClientSecret, configured: googleCreds().configured, envConfigured: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) };
+  st.smtp = { host: sm.host || '', port: sm.port || 587, secure: !!sm.secure, user: sm.user || '', from: sm.from || '', passSet: !!sm.encPass,
+    configured: !!(sm.host && sm.user && sm.encPass) };
+  const pu = st.push || {};
+  st.push = { publicKey: pu.publicKey || '', configured: !!(pu.publicKey && pu.encPrivateKey),
+    subject: pu.subject || '', subscriptions: (db.pushSubs || []).length };
+  st.youtube = youtubeView();
+  st.statsBase = db.settings.statsBase || {};
+  st.youtubeVideosText = (db.settings.youtube.videos || []).map(v => (v.title || '') + ' | ' + (v.url || v.id || '')).join('\n');
+  return st;
+}
+function googleCreds() {
+  const g = (db.settings && db.settings.google) || {};
+  const clientId = String(process.env.GOOGLE_CLIENT_ID || g.clientId || '').trim();
+  const secret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim() || (g.encClientSecret ? decrypt(g.encClientSecret) : '');
+  return { clientId, secret, configured: !!(clientId && secret) };
+}
+function siteBase(req) {
+  const configured = String(process.env.SITE_URL || db.settings.siteUrl || '').replace(/\/$/, '');
+  if (configured) return configured;
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  return proto + '://' + (req.headers.host || ('localhost:' + PORT));
+}
+const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+// Minimal SMTP sender (zero dependencies): plain / STARTTLS (587) / implicit TLS (465), AUTH LOGIN.
+function sendMail({ to, subject, text }) {
+  const sm = db.settings.smtp || {};
+  if (!sm.host || !sm.user || !sm.encPass) return Promise.reject(new Error('SMTP not configured'));
+  const pass = decrypt(sm.encPass);
+  if (!pass) return Promise.reject(new Error('SMTP password cannot be decrypted'));
+  const port = Number(sm.port) || 587, from = sm.from || sm.user;
+  return new Promise((resolve, reject) => {
+    let sock, buf = '', step = 0, done = false;
+    const fail = e => { if (!done) { done = true; try { sock && sock.destroy(); } catch {} reject(e instanceof Error ? e : new Error(String(e))); } };
+    const timer = setTimeout(() => fail(new Error('SMTP timeout')), 20000);
+    const finish = () => { if (!done) { done = true; clearTimeout(timer); try { sock.end(); } catch {} resolve(true); } };
+    const write = line => sock.write(line + '\r\n');
+    const msg = ['From: ' + from, 'To: ' + to, 'Subject: ' + subject, 'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=utf-8', '', text.replace(/\n/g, '\r\n'), '.'].join('\r\n');
+    function onData(chunk) {
+      buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
+        if (!/^\d{3}[ ]/.test(line)) continue; // wait for final line of multiline reply
+        const code = Number(line.slice(0, 3));
+        try {
+          if (step === 0) { if (code !== 220) return fail(new Error('SMTP greeting ' + line)); write('EHLO localhost'); step = 1; }
+          else if (step === 1) {
+            if (code !== 250) return fail(new Error('SMTP EHLO ' + line));
+            if (!sm.secure && port === 587) { write('STARTTLS'); step = 2; }
+            else { write('AUTH LOGIN'); step = 3; }
+          }
+          else if (step === 2) {
+            if (code !== 220) return fail(new Error('SMTP STARTTLS ' + line));
+            sock.removeListener('data', onData);
+            sock = tls.connect({ socket: sock, servername: sm.host }, () => { sock.on('data', onData); write('EHLO localhost'); step = 25; });
+            sock.on('error', fail);
+          }
+          else if (step === 25) { if (code !== 250) return fail(new Error('SMTP EHLO(TLS) ' + line)); write('AUTH LOGIN'); step = 3; }
+          else if (step === 3) { if (code !== 334) return fail(new Error('SMTP AUTH ' + line)); write(Buffer.from(sm.user).toString('base64')); step = 4; }
+          else if (step === 4) { if (code !== 334) return fail(new Error('SMTP user ' + line)); write(Buffer.from(pass).toString('base64')); step = 5; }
+          else if (step === 5) { if (code !== 235) return fail(new Error('SMTP login failed: ' + line)); write('MAIL FROM:<' + from + '>'); step = 6; }
+          else if (step === 6) { if (code !== 250) return fail(new Error('SMTP MAIL FROM ' + line)); write('RCPT TO:<' + to + '>'); step = 7; }
+          else if (step === 7) { if (code !== 250 && code !== 251) return fail(new Error('SMTP RCPT ' + line)); write('DATA'); step = 8; }
+          else if (step === 8) { if (code !== 354) return fail(new Error('SMTP DATA ' + line)); sock.write(msg + '\r\n'); step = 9; }
+          else if (step === 9) { if (code !== 250) return fail(new Error('SMTP send ' + line)); write('QUIT'); step = 10; finish(); }
+        } catch (e) { return fail(e); }
+      }
+    }
+    sock = sm.secure || port === 465
+      ? tls.connect({ host: sm.host, port, servername: sm.host })
+      : net.connect({ host: sm.host, port });
+    sock.on('data', onData); sock.on('error', fail);
+  });
+}
+function logEvent(type, message) { db.logs.unshift({ id: uid(), type, message: String(message).slice(0, 500), at: now() }); db.logs = db.logs.slice(0, 500); }
+
+function notify(userId, title, body, kind) {
+  db.notifications.unshift({ id: uid(), userId, title, body, read: false, at: now(), kind: kind || 'general' });
+  db.notifications = db.notifications.slice(0, 500);
+  // Web Push copy (in-app list above always stays), gated by user's saved toggles.
+  const u = db.users.find(x => x.id === userId);
+  const n = userPrefs(u).notif;
+  const kindKey = { 'post-sent': 'postSent', 'post-failed': 'postFailed', news: 'news', automation: 'automation' }[kind];
+  if (n.push && (!kindKey || n[kindKey])) {
+    setImmediate(() => { pushToUser(userId, { title, body, url: '/app#/notifications' }).catch(() => {}); });
+  }
+}
+
+// ---------- Web Push (VAPID + RFC 8291 aes128gcm, zero dependencies) ----------
+const b64u = buf => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64uDec = s => Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+function ensureVapid() {
+  const pu = db.settings.push;
+  if (pu.publicKey && pu.encPrivateKey) return pu;
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwkPub = publicKey.export({ format: 'jwk' });
+  const jwkPriv = privateKey.export({ format: 'jwk' });
+  const raw = Buffer.concat([Buffer.from([4]), b64uDec(jwkPub.x), b64uDec(jwkPub.y)]);
+  pu.publicKey = b64u(raw);
+  pu.encPrivateKey = encrypt(JSON.stringify(jwkPriv));
+  saveDb();
+  return pu;
+}
+function vapidJwt(audience) {
+  const pu = ensureVapid();
+  const jwk = JSON.parse(decrypt(pu.encPrivateKey));
+  const key = crypto.createPrivateKey({ key: jwk, format: 'jwk' });
+  const header = b64u(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const payload = b64u(JSON.stringify({ aud: audience, exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: pu.subject || 'mailto:admin@example.com' }));
+  const data = header + '.' + payload;
+  const sig = crypto.sign('sha256', Buffer.from(data), { key, dsaEncoding: 'ieee-p1363' });
+  return data + '.' + b64u(sig);
+}
+function hkdf(salt, ikm, info, len) {
+  const prk = crypto.createHmac('sha256', salt).update(ikm).digest();
+  const out = []; let t = Buffer.alloc(0), c = 1;
+  while (Buffer.concat(out).length < len) {
+    t = crypto.createHmac('sha256', prk).update(Buffer.concat([t, info, Buffer.from([c++])])).digest();
+    out.push(t);
+  }
+  return Buffer.concat(out).subarray(0, len);
+}
+function encryptPushPayload(sub, payloadText) {
+  // RFC 8291 aes128gcm: ephemeral ECDH + HKDF + AES-128-GCM
+  const uaPublic = b64uDec(sub.keys.p256dh);
+  const authSecret = b64uDec(sub.keys.auth);
+  const ecdh = crypto.createECDH('prime256v1');
+  const asPublic = ecdh.generateKeys();
+  const shared = ecdh.computeSecret(uaPublic);
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic]);
+  const ikm = hkdf(authSecret, shared, keyInfo, 32);
+  const salt = crypto.randomBytes(16);
+  const cek = hkdf(salt, ikm, Buffer.from('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = hkdf(salt, ikm, Buffer.from('Content-Encoding: nonce\0'), 12);
+  const plain = Buffer.concat([Buffer.from(payloadText, 'utf8'), Buffer.from([2])]); // padding delimiter
+  const cipher = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const ct = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  const rs = Buffer.alloc(4); rs.writeUInt32BE(4096);
+  const header = Buffer.concat([salt, rs, Buffer.from([asPublic.length]), asPublic]);
+  return Buffer.concat([header, ct]);
+}
+async function sendPush(sub, payload) {
+  const url = new URL(sub.endpoint);
+  const body = encryptPushPayload(sub, JSON.stringify(payload));
+  const jwt = vapidJwt(url.origin);
+  const r = await fetch(sub.endpoint, { method: 'POST', headers: {
+    'Content-Type': 'application/octet-stream', 'Content-Encoding': 'aes128gcm',
+    'TTL': '86400', 'Urgency': 'normal',
+    'Authorization': 'vapid t=' + jwt + ', k=' + db.settings.push.publicKey
+  }, body, signal: AbortSignal.timeout(10000) });
+  return r.status;
+}
+async function pushToUser(userId, payload) {
+  const subs = (db.pushSubs || []).filter(s => s.userId === userId);
+  let sent = 0, failed = 0;
+  for (const sub of subs) {
+    try {
+      const status = await sendPush(sub, payload);
+      if (status >= 200 && status < 300) sent++;
+      else { failed++; if (status === 404 || status === 410) db.pushSubs = db.pushSubs.filter(s => s.endpoint !== sub.endpoint); }
+    } catch { failed++; }
+  }
+  if (subs.length) saveDb();
+  return { sent, failed, total: subs.length };
+}
+
+// ---------- helpers ----------
+function send(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+function readBody(req, limit) {
+  return new Promise(resolve => {
+    let data = '';
+    req.on('data', c => { data += c; if (data.length > (limit || 2e6)) req.destroy(); });
+    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); } });
+  });
+}
+function currentUser(req) {
+  const cookie = req.headers.cookie || '';
+  const m = cookie.match(/dxs_session=([a-f0-9-]+)/);
+  if (!m) return null;
+  const s = db.sessions[m[1]];
+  if (!s || s.expires < Date.now()) return null;
+  return db.users.find(u => u.id === s.userId) || null;
+}
+function userPrefs(u) {
+  const p = (u && u.prefs) || {};
+  return { theme: p.theme === 'dark' ? 'dark' : 'light',
+    notif: Object.assign({ push: true, postSent: true, postFailed: true, news: true, automation: true }, p.notif || {}) };
+}
+function publicUser(u) {
+  return { id: u.id, name: u.name, email: u.email, plan: u.plan, role: u.role, blocked: !!u.blocked, lastLogin: u.lastLogin || null, timezone: u.timezone || 'Asia/Dhaka', country: u.country || '', createdAt: u.createdAt, provider: u.googleId ? 'google' : 'email', prefs: userPrefs(u) };
+}
+
+// random times inside a daily window, in user's timezone (approx via Intl offset)
+function scheduleTimesToday(tz, startH, endH, count) {
+  const times = [];
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const day = fmt.format(new Date()); // YYYY-MM-DD in tz
+  for (let i = 0; i < count; i++) {
+    const mins = Math.floor((startH * 60) + Math.random() * Math.max(1, (endH - startH) * 60));
+    times.push({ day, hh: String(Math.floor(mins / 60)).padStart(2, '0'), mm: String(mins % 60).padStart(2, '0') });
+  }
+  return times.sort((a, b) => (a.hh + a.mm).localeCompare(b.hh + b.mm));
+}
+function isDue(tz, slot) {
+  const fmt = new Intl.DateTimeFormat('en-GB', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const parts = Object.fromEntries(fmt.formatToParts(new Date()).map(p => [p.type, p.value]));
+  const today = `${parts.year}-${parts.month}-${parts.day}`;
+  if (slot.day < today) return true;
+  if (slot.day > today) return false;
+  return (parts.hour + ':' + parts.minute) >= (slot.hh + ':' + slot.mm);
+}
+
+// ---------- feed fetching (RSS / Blogger / WordPress) ----------
+function stripTags(s) { return String(s || '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim(); }
+async function fetchArticles(source) {
+  const base = source.url.replace(/\/$/, '');
+  let feedUrl;
+  if (source.kind === 'blogger') feedUrl = base + '/feeds/posts/default?alt=json&max-results=20';
+  else if (source.kind === 'wordpress') feedUrl = base + '/wp-json/wp/v2/posts?per_page=20&_embed=1';
+  else feedUrl = source.feedUrl || base;
+  const r = await fetch(feedUrl, { headers: { 'User-Agent': 'DevX-AutoPost-Pro/' + VERSION }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('Feed HTTP ' + r.status);
+  const text = await r.text();
+  if (source.kind === 'blogger') {
+    const j = JSON.parse(text);
+    return (j.feed.entry || []).map(e => ({
+      id: e.id.$t, title: e.title.$t,
+      link: (e.link.find(l => l.rel === 'alternate') || {}).href || base,
+      summary: stripTags((e.summary || e.content || {}).$t || '').slice(0, 600),
+      image: (e['media$thumbnail'] || {}).url || '',
+      published: e.published.$t
+    }));
+  }
+  if (source.kind === 'wordpress') {
+    const j = JSON.parse(text);
+    return j.map(p => ({
+      id: String(p.id), title: stripTags(p.title.rendered), link: p.link,
+      summary: stripTags(p.excerpt.rendered).slice(0, 600),
+      image: (((p._embedded || {})['wp:featuredmedia'] || [])[0] || {}).source_url || '',
+      published: p.date
+    }));
+  }
+  // RSS/Atom XML (simple, dependency-free)
+  const items = [...text.matchAll(/<(?:item|entry)>([\s\S]*?)<\/(?:item|entry)>/g)].map(m => m[1]);
+  return items.map(it => {
+    const pick = tag => { const m = it.match(new RegExp('<' + tag + '[^>]*>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</' + tag + '>')); return m ? stripTags(m[1]) : ''; };
+    const linkM = it.match(/<link[^>]*href="([^"]+)"/) || it.match(/<link>([^<]+)<\/link>/);
+    const imgM = it.match(/<media:(?:thumbnail|content)[^>]*url="([^"]+)"/) || it.match(/<img[^>]*src="([^"]+)"/);
+    const link = linkM ? linkM[1].trim() : base;
+    return { id: pick('guid') || link, title: pick('title'), link, summary: pick('description').slice(0, 600) || pick('summary').slice(0, 600), image: imgM ? imgM[1] : '', published: pick('pubDate') || pick('published') };
+  }).filter(a => a.title);
+}
+
+// ---------- Gemini ----------
+const GEMINI_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
+async function geminiGenerate(user, prompt) {
+  const keys = db.geminiKeys.filter(k => k.userId === user.id);
+  if (!keys.length) return null;
+  for (const keyRec of keys) {
+    const key = decrypt(keyRec.enc);
+    if (!key) continue;
+    for (const model of GEMINI_MODELS) {
+      try {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+          signal: AbortSignal.timeout(30000)
+        });
+        if (!r.ok) continue;
+        const j = await r.json();
+        const txt = (((j.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text).join('') || '';
+        if (txt) { keyRec.lastUsedAt = now(); keyRec.uses = (keyRec.uses || 0) + 1; saveDb(); return txt.trim(); }
+      } catch { /* try next model/key (rotation) */ }
+    }
+  }
+  return null;
+}
+async function geminiTest(key) {
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(15000)
+    });
+    return r.ok;
+  } catch { return false; }
+}
+
+// ---------- posting engines (official APIs only; no fake success) ----------
+async function postToFacebook(account, post) {
+  const token = decrypt(account.encToken);
+  const pageId = account.meta.pageId;
+  if (!token || !pageId) throw new Error('Facebook Page ID / token missing');
+  const params = new URLSearchParams({ message: post.text, access_token: token });
+  if (post.link) params.set('link', post.link);
+  const r = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`, { method: 'POST', body: params, signal: AbortSignal.timeout(30000) });
+  const j = await r.json();
+  if (!r.ok || !j.id) throw new Error('Facebook: ' + ((j.error || {}).message || ('HTTP ' + r.status)));
+  let commentNote = '';
+  if (post.firstComment) {
+    const cp = new URLSearchParams({ message: post.firstComment, access_token: token });
+    const cr = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(j.id)}/comments`, { method: 'POST', body: cp, signal: AbortSignal.timeout(30000) });
+    const cj = await cr.json();
+    commentNote = cr.ok && cj.id ? ' First comment posted (pin it in Facebook if needed).' : ' First comment failed: ' + ((cj.error || {}).message || cr.status);
+  }
+  return 'Facebook post ' + j.id + '.' + commentNote;
+}
+async function postToTelegram(account, post) {
+  const token = decrypt(account.encToken);
+  const chat = account.meta.channel;
+  if (!token || !chat) throw new Error('Telegram bot token / channel missing');
+  const text = post.text + (post.link ? '\n' + post.link : '');
+  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chat, text }), signal: AbortSignal.timeout(30000)
+  });
+  const j = await r.json();
+  if (!r.ok || !j.ok) throw new Error('Telegram: ' + (j.description || ('HTTP ' + r.status)));
+  return 'Telegram message ' + j.result.message_id;
+}
+
+async function processPost(post) {
+  const user = db.users.find(u => u.id === post.userId);
+  const account = db.accounts.find(a => a.id === post.accountId);
+  post.attempts = (post.attempts || 0) + 1;
+  try {
+    if (!account) { post.status = 'ready'; post.note = 'Content ready — connect an account (Accounts page) to post it automatically, or copy it from Posts.'; post.updatedAt = now(); saveDb(); return; }
+    let result;
+    if (account.platform === 'facebook') result = await postToFacebook(account, post);
+    else if (account.platform === 'telegram') result = await postToTelegram(account, post);
+    else {
+      // Honest status: engine for this platform is Phase 2 / needs OAuth app review.
+      post.status = 'ready';
+      const share = { x: 'https://twitter.com/intent/tweet?text=' + encodeURIComponent(post.text),
+        facebook: 'https://www.facebook.com/sharer/sharer.php?u=' + encodeURIComponent(post.link || ''),
+        telegram: 'https://t.me/share/url?url=' + encodeURIComponent(post.link || '') + '&text=' + encodeURIComponent(post.text),
+        pinterest: 'https://pinterest.com/pin/create/button/?url=' + encodeURIComponent(post.link || '') + '&description=' + encodeURIComponent(post.text),
+        threads: 'https://www.threads.net/intent/post?text=' + encodeURIComponent(post.text) }[account.platform];
+      post.note = account.platform + ' direct posting needs its OAuth app connected (Accounts page guide). Content is ready — not marked as sent.' + (share ? ' One-click share: ' + share : ' Copy it from Posts and post in the app.');
+      post.updatedAt = now(); saveDb(); return;
+    }
+    post.status = 'sent'; post.note = result; post.sentAt = now();
+    if (user) notify(user.id, 'Post sent', result, 'post-sent');
+  } catch (e) {
+    post.note = String(e.message || e);
+    if (post.attempts >= 3) { post.status = 'failed'; if (user) notify(user.id, 'Post failed', post.note, 'post-failed'); }
+    else { post.status = 'waiting'; post.retryAt = new Date(Date.now() + post.attempts * 5 * 60 * 1000).toISOString(); }
+  }
+  post.updatedAt = now(); saveDb();
+}
+
+function queuePost(user, fields) {
+  const post = Object.assign({
+    id: uid(), userId: user.id, status: 'waiting', attempts: 0,
+    text: '', link: '', firstComment: '', platform: '', accountId: '',
+    source: 'manual', scheduledFor: null, createdAt: now(), updatedAt: now(), note: ''
+  }, fields);
+  db.posts.unshift(post);
+  return post;
+}
+
+// ---------- scheduler: create due runs + process queue ----------
+async function buildAutomationPost(user, auto) {
+  const account = db.accounts.find(a => a.id === auto.accountId);
+  const base = { accountId: auto.accountId, platform: account ? account.platform : '', source: auto.type, automationId: auto.id };
+  if (auto.type === 'autopost-ai') {
+    const topics = (auto.config.topics || '').split('\n').map(s => s.trim()).filter(Boolean);
+    const topic = topics[Math.floor(Math.random() * topics.length)] || 'daily tips';
+    let text = await geminiGenerate(user, `Write one short social media post about "${topic}". Language: ${auto.config.language || 'English'}. Tone: ${auto.config.tone || 'Friendly'}. ${auto.config.hashtags ? 'Add 3 hashtags.' : 'No hashtags.'} Output only the post text.`);
+    if (!text) text = localCaption(topic, auto.config.language, auto.config.tone, auto.config.hashtags);
+    return queuePost(user, { ...base, text, firstComment: auto.config.firstComment ? (auto.config.commentText || 'Read more: {link}').replace('{link}', auto.config.link || '') : '' });
+  }
+  if (auto.type === 'pin-blogger') {
+    const c = auto.config || {}; const topic = (c.topics || c.topic || 'daily content').split('\n').filter(Boolean)[0];
+    let text = await geminiGenerate(user, `Create Pinterest pin copy. Topic: ${topic}. Language: ${c.language || 'English'}. Title, description, keywords.`);
+    if (!text) text = localToolOutput('pin-blogger', { topic, language: c.language, link: c.link || '', board: c.board || '' });
+    return queuePost(user, { ...base, text, link: c.link || '' });
+  }
+  if (['video','threads-grow','carousel','news-auto','quiz-auto'].includes(auto.type)) {
+    const c = auto.config || {};
+    const topic = (c.topics || c.topic || c.subject || 'daily content').split('\n').filter(Boolean)[0];
+    let text = await geminiGenerate(user, `Create ${auto.type} content. Topic/subject: ${topic}. Language: ${c.language || 'English'}. Style/tone: ${c.style || c.tone || 'Friendly'}. ${auto.type==='video' ? 'Output a short vertical video script with hook, scenes, captions text and voiceover lines.' : auto.type==='carousel' ? 'Output ' + (c.slides || 5) + ' carousel slides, each with headline + 2 lines.' : auto.type==='quiz-auto' ? 'Output ' + (c.questions || 5) + ' quiz questions with options; answers at the end.' : auto.type==='news-auto' ? 'Output a news-style post with headline and 4 short lines. Do not invent facts; mark unverified points.' : 'Output one Threads post with hook and hashtags.'}`);
+    if (!text) { const map = { video: 'video-automation', 'threads-grow': 'threads-grow', carousel: 'carousel-fb', 'news-auto': 'news-maker', 'quiz-auto': 'quiz-maker' };
+      text = localToolOutput(map[auto.type], { topic, topics: topic, headline: topic, language: c.language, style: c.style || c.tone, slides: c.slides, questions: c.questions, count: 1 }); }
+    return queuePost(user, { ...base, text, firstComment: c.firstComment ? (c.commentText || 'Read more: {link}').replace('{link}', c.link || '') : '' });
+  }
+  // source-based: traffic / blog / autopost-rss
+  const source = db.sources.find(s => s.id === auto.sourceId);
+  if (!source) return queuePost(user, { ...base, text: '', status: 'failed', note: 'Source blog/website not found' });
+  let articles;
+  try { articles = await fetchArticles(source); }
+  catch (e) { return queuePost(user, { ...base, text: '', status: 'failed', note: 'Feed error: ' + e.message }); }
+  const used = new Set(db.usedArticles.filter(u => u.userId === user.id).map(u => u.articleId));
+  const article = articles.find(a => !used.has(a.id));
+  if (!article) return queuePost(user, { ...base, text: '', status: 'failed', note: 'No unused article left in ' + source.name });
+  db.usedArticles.push({ userId: user.id, articleId: article.id, at: now(), via: auto.type });
+  let text = article.title;
+  if (auto.type === 'traffic') {
+    const lang = auto.config.language || 'Bangla';
+    const script = await geminiGenerate(user, `Write a ${auto.config.seconds || 20}-second vertical reel script + caption in ${lang} for this story. Reel kind: ${auto.config.reelKind || 'Auto'}. Title: ${article.title}. Summary: ${article.summary}. Hook first line, unfinished ending so viewers open the blog link. Output: SCRIPT: ... CAPTION: ...`);
+    text = script || localReelScript(article, lang, auto.config.seconds, auto.config.reelKind);
+  } else if (auto.config.aiCaption) {
+    text = await geminiGenerate(user, `Write a short ${auto.config.language || 'English'} social caption, tone ${auto.config.tone || 'Friendly'}, for: ${article.title}. ${article.summary}`) || localCaption(article.title, auto.config.language, auto.config.tone, true);
+  }
+  const firstComment = (auto.config.firstComment !== false)
+    ? (auto.config.commentText || 'Read more: {link}').replace('{link}', article.link) : '';
+  return queuePost(user, { ...base, text, link: article.link, firstComment, articleTitle: article.title });
+}
+
+async function schedulerTick() {
+  try {
+    const todayKey = new Date().toISOString().slice(0, 10);
+    for (const auto of db.automations.filter(a => a.active)) {
+      const user = db.users.find(u => u.id === auto.userId);
+      if (!user) continue;
+      if (auto.planDay !== todayKey) {
+        auto.planDay = todayKey;
+        auto.slots = scheduleTimesToday(user.timezone || 'Asia/Dhaka', auto.config.startHour ?? 9, auto.config.endHour ?? 21, auto.config.perDay || 3);
+        auto.doneSlots = [];
+      }
+      for (const slot of auto.slots || []) {
+        const key = slot.day + ' ' + slot.hh + ':' + slot.mm;
+        if (!auto.doneSlots.includes(key) && isDue(user.timezone || 'Asia/Dhaka', slot)) {
+          auto.doneSlots.push(key);
+          const post = await buildAutomationPost(user, auto);
+          post.scheduledFor = key;
+          auto.lastRunAt = now();
+          saveDb();
+        }
+      }
+    }
+    // process due waiting posts
+    for (const post of db.posts.filter(p => p.status === 'waiting' && (!p.retryAt || p.retryAt <= now()))) {
+      await processPost(post);
+    }
+    saveDb();
+  } catch (e) { console.error('scheduler error:', e.message); }
+}
+setInterval(schedulerTick, 60 * 1000);
+
+
+// ---------- Phase 2/3 tools engine (v1.1.0 + v1.2.0) ----------
+const F = {
+  topic: { name: 'topic', label: 'Topic', type: 'text', required: true },
+  topics: { name: 'topics', label: 'Topics (one per line)', type: 'textarea', required: true },
+  language: { name: 'language', label: 'Language', type: 'text', value: 'English' },
+  link: { name: 'link', label: 'Video / page link', type: 'text' },
+  count: { name: 'count', label: 'How many', type: 'number', value: 3 },
+  style: { name: 'style', label: 'Style / tone', type: 'text', value: 'Friendly' },
+  extra: { name: 'extra', label: 'Extra instructions (optional)', type: 'textarea' }
+};
+const TOOLS = {
+  'video-automation': { name: 'Video Automation', phase: 2, daily: 'videosPerDay', fields: [F.topics, F.language, { name: 'style', label: 'Style', type: 'select', options: ['Story','Explainer','News','Motivational','Funny','Educational','Listicle'] }, { name: 'voice', label: 'Voice', type: 'select', options: ['Female natural','Male natural','Female energetic','Male energetic','Female calm','Male calm'] }, F.extra],
+    prompt: f => `Write a vertical short-video package. Topic: ${firstLine(f.topics)}. Language: ${f.language}. Style: ${f.style}. Voice: ${f.voice}. Output: HOOK, scene-by-scene script with timestamps, voiceover lines, on-screen caption text, title, description, hashtags. ${f.extra || ''}` },
+  'shorts-maker': { name: 'Shorts Maker', phase: 2, daily: 'shortsPerDay', fields: [F.link, F.count, F.language, F.extra],
+    prompt: f => `Plan ${f.count || 3} vertical shorts from this long video: ${f.link}. Language: ${f.language}. For each: start-end idea, hook line, caption text, title. Note: exact clip cutting needs the source file; this is the cut plan. ${f.extra || ''}` },
+  'carousel-insta': { name: 'Insta Carousel', phase: 2, fields: [F.topic, F.language, { name: 'slides', label: 'Slides (3-8)', type: 'number', value: 5 }, F.style, F.extra],
+    prompt: f => `Write an Instagram carousel in ${f.language}. Topic: ${f.topic}. ${f.slides || 5} slides, each: headline + 2 short lines + visual idea. Last slide: call to action. Add caption + hashtags. ${f.extra || ''}` },
+  'carousel-fb': { name: 'FB Carousel', phase: 2, fields: [F.topic, F.language, { name: 'slides', label: 'Slides (3-8)', type: 'number', value: 5 }, F.style, F.extra],
+    prompt: f => `Write a Facebook carousel post in ${f.language}. Topic: ${f.topic}. ${f.slides || 5} slides, each: headline + 2 short lines + visual idea. Add post caption. ${f.extra || ''}` },
+  'news-maker': { name: 'News Maker', phase: 2, fields: [{ name: 'headline', label: 'Headline', type: 'text', required: true }, { name: 'source', label: 'Source name', type: 'text' }, F.language, { name: 'template', label: 'Template', type: 'select', options: ['Breaking','Classic','Modern'] }, F.extra],
+    prompt: f => `Write a news-image post in ${f.language}. Headline: ${f.headline}. Source: ${f.source || 'not given'}. Template: ${f.template}. Output: image text layout, 4-line summary, caption. Do not invent facts beyond the headline; mark anything unverified. ${f.extra || ''}` },
+  'quiz-maker': { name: 'Quiz Maker', phase: 2, fields: [F.topic, F.language, { name: 'questions', label: 'Questions (3-10)', type: 'number', value: 5 }, F.extra],
+    prompt: f => `Write a quiz post in ${f.language} about ${f.topic}: ${f.questions || 5} questions, 4 options each, answers listed at the end for comments. Add caption. ${f.extra || ''}` },
+  'alpha-blogging': { name: 'Alpha Blogging (AI article order)', phase: 2, fields: [F.topic, F.language, { name: 'words', label: 'Target words', type: 'number', value: 700 }, F.extra],
+    prompt: f => `Write a complete blog article in ${f.language}, about ${f.words || 700} words. Topic: ${f.topic}. Output: SEO title, meta description, headings, body, FAQ, labels/tags. Ready to paste into Blogger/WordPress (auto-publish needs blog OAuth/app password). ${f.extra || ''}` },
+  'pin-blogger': { name: 'Pin Blogger', phase: 2, fields: [F.link, { name: 'board', label: 'Pinterest board (optional)', type: 'text' }, F.language, F.extra],
+    prompt: f => `Create Pinterest pin copy in ${f.language} for this blog post: ${f.link}. Board: ${f.board || 'any'}. Output: 3 pin titles, descriptions with keywords, image text, hashtags. ${f.extra || ''}` },
+  'prompts-content': { name: 'Prompts Content', phase: 3, fields: [F.topic, F.count, F.language, F.extra],
+    prompt: f => `Create ${f.count || 3} ready-to-use AI prompt packs in ${f.language} about ${f.topic}. Each: use case, copy-paste prompt, expected output. ${f.extra || ''}` },
+  'faceless-studio': { name: 'Faceless Studio', phase: 3, fields: [F.topic, F.language, { name: 'seconds', label: 'Length seconds', type: 'number', value: 45 }, F.extra],
+    prompt: f => `Write a faceless video package in ${f.language}, about ${f.seconds || 45} seconds. Topic: ${f.topic}. Output: hook, voiceover script, scene visuals, on-screen text, captions, title. ${f.extra || ''}` },
+  'shorts-generator': { name: 'Shorts Generator', phase: 3, daily: 'shortsPerDay', fields: [F.topics, F.language, F.count, F.extra],
+    prompt: f => `Generate ${f.count || 3} short-video scripts in ${f.language} from these topics:\n${f.topics}\nEach: hook, script, caption, title, hashtags. ${f.extra || ''}` },
+  'audio-maker': { name: 'Audio Maker', phase: 3, fields: [F.topic, F.language, { name: 'minutes', label: 'Minutes', type: 'number', value: 2 }, F.extra],
+    prompt: f => `Write a narration/audio script in ${f.language}, about ${f.minutes || 2} minutes spoken. Topic: ${f.topic}. Mark pauses and emphasis. ${f.extra || ''}` },
+  'music-scripts': { name: 'Music Scripts', phase: 3, fields: [F.topic, F.language, F.style, F.extra],
+    prompt: f => `Write original song lyrics + music prompt in ${f.language}. Theme: ${f.topic}. Style: ${f.style}. Output: title, verse/chorus lyrics, Suno-style style prompt. Original words only. ${f.extra || ''}` },
+  'scripts-maker': { name: 'Scripts Maker', phase: 3, fields: [F.topic, F.language, { name: 'minutes', label: 'Minutes', type: 'number', value: 5 }, F.extra],
+    prompt: f => `Write a full video script in ${f.language}, about ${f.minutes || 5} minutes. Topic: ${f.topic}. Hook, chapters with timestamps, retention questions, ending. ${f.extra || ''}` },
+  'voice-maker': { name: 'Voice Maker', phase: 3, fields: [{ name: 'text', label: 'Text to voice', type: 'textarea', required: true }, F.language, { name: 'voice', label: 'Voice', type: 'select', options: ['Female natural','Male natural','Female energetic','Male calm'] }, F.extra],
+    prompt: f => `Prepare this text for ${f.voice} voiceover in ${f.language}: clean punctuation, pause marks, pronunciation notes, SSML version. Text:\n${f.text}\n${f.extra || ''}` },
+  'pin-prompts': { name: 'Pinterest Prompts', phase: 3, fields: [F.topic, F.count, F.extra],
+    prompt: f => `Create ${f.count || 3} Pinterest image-generation prompts about ${f.topic}. Each: image prompt, pin title, description, keywords. ${f.extra || ''}` },
+  'bee-tiktok': { name: 'Bee TikTok', phase: 3, fields: [F.topics, F.language, F.count, F.extra],
+    prompt: f => `Create ${f.count || 3} TikTok content ideas in ${f.language} from:\n${f.topics}\nEach: hook (first 2s), script, on-screen text, caption, hashtags, best posting note. ${f.extra || ''}` },

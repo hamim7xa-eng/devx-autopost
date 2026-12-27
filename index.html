@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DevX AutoPost — Dev X Sabbir</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(900px 500px at 15% -10%,#fde68a55,transparent),radial-gradient(800px 520px at 95% 110%,#a7f3d055,transparent),#fffaf0;color:#1f2937;min-height:100vh;padding:22px}
+.wrap{max-width:980px;margin:0 auto}
+.nav{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.logo{font-size:22px;font-weight:900}.logo span{color:#059669}
+.nav .links{margin-left:auto;display:flex;gap:14px;color:#6b7280;font-weight:700;font-size:14px;flex-wrap:wrap}
+.hero{text-align:center;padding:52px 10px 26px}
+.pill{display:inline-flex;gap:7px;align-items:center;background:#fff3d6;border:1px solid #f0dfae;border-radius:999px;padding:5px 14px;font-size:13px;font-weight:700;color:#6b7280}
+.dot{width:8px;height:8px;border-radius:50%;background:#10b981;animation:ring 1.8s ease-out infinite}
+@keyframes ring{0%{box-shadow:0 0 0 0 #10b981aa}100%{box-shadow:0 0 0 11px #10b98100}}
+h1{font-size:clamp(32px,5.4vw,54px);line-height:1.08;letter-spacing:-1px;margin:16px 0 12px}
+h1 em{font-style:normal;color:#059669}
+.lead{color:#6b7280;font-size:17px;max-width:640px;margin:0 auto}
+.phone{width:220px;margin:30px auto 6px;background:#111a2e;border:1px solid #223254;border-radius:28px;padding:13px;box-shadow:0 30px 70px #000c;animation:float 4.6s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-10px)}}
+.screen{background:linear-gradient(160deg,#064e3b,#0b1220 55%,#451a03);border-radius:19px;height:270px;position:relative;overflow:hidden}
+.play{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);width:58px;height:58px;border-radius:50%;background:#10b981;color:#04150e;display:grid;place-items:center;font-size:23px;animation:pulse 2.2s ease-in-out infinite}
+@keyframes pulse{50%{transform:translate(-50%,-50%) scale(1.09)}}
+.tag{position:absolute;left:11px;bottom:11px;background:#000a;color:#fff;font-size:12px;font-weight:800;padding:5px 10px;border-radius:999px}
+.phone h3{font-size:14.5px;margin:11px 2px 2px;text-align:left}.phone p{color:#6b7280;font-size:12px;text-align:left;margin:0 2px 9px}
+.bar{height:7px;border-radius:99px;background:#16223c;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,#10b981,#f59e0b);animation:load 3.4s ease-in-out infinite}
+@keyframes load{0%{width:6%}55%{width:82%}100%{width:100%}}
+.chips{display:flex;gap:9px;justify-content:center;flex-wrap:wrap;margin:22px 0 6px}
+.chip{background:#fff3d6;border:1px solid #f0dfae;border-radius:999px;padding:7px 15px;font-weight:800;font-size:13px;animation:bob 3.6s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-6px)}}
+.card{max-width:520px;margin:24px auto;background:#fff;border:1px solid #f0dfae;border-radius:18px;padding:22px;text-align:center}
+button{width:100%;cursor:pointer;border:0;border-radius:12px;padding:13px;background:#10b981;color:#04150e;font-weight:850;font-size:16px}
+button:hover{background:#059669;color:#fff}
+.status{margin-top:13px;padding:11px;border-radius:11px;background:#fff3d6;border:1px solid #f0dfae;color:#374151;font-size:14px}
+.status b{color:#d97706}
+.steps{margin-top:13px;color:#6b7280;font-size:14px;line-height:1.75;text-align:left}
+a{color:#059669;text-decoration:none}
+.tools{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin:26px 0}
+.tool{background:#fff;border:1px solid #f0dfae;border-radius:16px;padding:17px;transition:transform .2s,border-color .2s}
+.tool:hover{transform:translateY(-4px);border-color:#d97706}
+.tool b{display:block;margin-bottom:5px}.tool span{color:#6b7280;font-size:13.5px}
+footer{text-align:center;color:#6b7280;font-size:13.5px;padding:22px 0 8px}
+.logo-card{width:260px;margin:30px auto 6px;background:#fff;border:1px solid #f0dfae;border-radius:30px;padding:28px 20px 22px;box-shadow:0 30px 70px #92400e2b;animation:float 4.6s ease-in-out infinite;text-align:center}
+.big-logo{width:124px;height:124px;margin:0 auto 15px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(from 0deg,#059669,#f59e0b,#38bdf8,#059669);animation:spin 7s linear infinite;box-shadow:0 18px 44px #d9770640}
+.big-logo i{font-style:normal;background:#fffaf0;color:#059669;width:105px;height:105px;border-radius:50%;display:grid;place-items:center;font-size:40px;font-weight:900;animation:cspin 7s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}@keyframes cspin{to{transform:rotate(-1turn)}}
+.logo-card h3{font-size:20px}.logo-card h3 span{color:#059669}.logo-card p{color:#6b7280;font-size:13.5px;margin-top:5px}
+button{transition:transform .16s,background .16s}button:active{transform:scale(.96)}
+</style></head>
+<body><div class="wrap">
+  <div class="nav"><div class="logo">DevX <span>AutoPost</span></div>
+    <div class="links"><span>Community</span><span>Tools</span><span>Blog</span><span>Pricing</span><span>FAQ</span></div></div>
+  <div class="hero">
+    <span class="pill"><span class="dot"></span>Free to use, no card needed</span>
+    <h1>Free tools and a <em>community</em> for people who publish online</h1>
+    <p class="lead">Post to 10 platforms from one place, turn blog articles into traffic reels, and use 30+ AI creator tools on one free account. By <b style="color:#1f2937">Dev X Sabbir</b> · v1.5.1</p>
+    <div class="logo-card"><div class="big-logo"><i>DX</i></div>
+      <h3>DevX <span>AutoPost</span></h3><p>One account. Every tool.<br>By Dev X Sabbir</p></div>
+    <div class="chips"><span class="chip">Facebook</span><span class="chip" style="animation-delay:.4s">Instagram</span><span class="chip" style="animation-delay:.8s">TikTok</span><span class="chip" style="animation-delay:.2s">YouTube</span><span class="chip" style="animation-delay:.6s">Telegram</span><span class="chip" style="animation-delay:1s">Pinterest</span></div>
+  </div>
+  <div class="card">
+    <button onclick="location.href='http://localhost:4173'">▶ Open DevX AutoPost</button>
+    <div class="status" id="status">Checking server…</div>
+    <div class="steps">
+      Server not running? Double-click <b style="color:#1f2937">START.bat</b> in this folder — this page checks every 2 seconds and opens the main site automatically.<br>
+      Main site: <a href="http://localhost:4173">localhost:4173</a> · App: <a href="http://localhost:4173/app">/app</a> · Admin: <a href="http://localhost:4173/admin">/admin</a><br>
+      First signup becomes admin. Needs Node.js 18+ (free from nodejs.org). Keep the START window open while using.
+    </div>
+  </div>
+  <div class="tools">
+    <div class="tool"><b>🎬 Traffic Gainer</b><span>Blog articles become reels that bring readers back.</span></div>
+    <div class="tool"><b>🤖 Auto Post</b><span>AI writes and posts on your schedule.</span></div>
+    <div class="tool"><b>✂️ Shorts Maker</b><span>One long video into short clips.</span></div>
+    <div class="tool"><b>✍️ AI Blogging</b><span>Full articles for Blogger &amp; WordPress.</span></div>
+    <div class="tool"><b>📌 Pinterest Tools</b><span>Pins that send people to your site.</span></div>
+    <div class="tool"><b>🔑 Keyword Research</b><span>Live search suggestions, honestly shown.</span></div>
+  </div>
+  <footer>DevX AutoPost v1.5.1 · Made by Dev X Sabbir</footer>
+</div>
+<script>
+(function () {
+  var status = document.getElementById('status');
+  function check() {
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 1200) : null;
+    fetch('http://localhost:4173/api/health', ctrl ? { signal: ctrl.signal } : {})
+      .then(function (r) { if (!r.ok) throw new Error('bad'); return r.json(); })
+      .then(function () { status.innerHTML = '✅ Server is running — opening main site…'; location.href = 'http://localhost:4173'; })
+      .catch(function () {
+        status.innerHTML = '⏳ Server not started yet — double-click <b>START.bat</b>, this page will open the site automatically.';
+        setTimeout(check, 2000);
+      })
+      .finally(function () { if (timer) clearTimeout(timer); });
+  }
+  check();
+})();
+</script>
+</body></html>

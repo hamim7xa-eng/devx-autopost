@@ -1,0 +1,532 @@
+      if (body.theme !== undefined) user.prefs.theme = body.theme === 'dark' ? 'dark' : 'light';
+      if (body.notif && typeof body.notif === 'object') {
+        for (const k of ['push','postSent','postFailed','news','automation'])
+          if (body.notif[k] !== undefined) user.prefs.notif[k] = !!body.notif[k];
+      }
+    }
+    if (body.newPassword) {
+      if (!verifyPassword(String(body.currentPassword || ''), user.passwordHash)) return send(res, 400, { error: 'Current password is wrong' });
+      if (body.newPassword.length < 6) return send(res, 400, { error: 'New password must be 6+ chars' });
+      user.passwordHash = hashPassword(body.newPassword);
+    }
+    saveDb(); return send(res, 200, { user: publicUser(user) });
+  }
+  if (p === '/api/settings/delete' && method === 'POST') {
+    if (!verifyPassword(String(body.password || ''), user.passwordHash) || body.confirm !== 'DELETE') return send(res, 400, { error: 'Password + type DELETE required' });
+    for (const k of ['accounts','geminiKeys','sources','automations','posts','notifications','usedArticles','branding','toolJobs']) db[k] = db[k].filter(x => x.userId !== user.id); db.pushSubs = (db.pushSubs || []).filter(x => x.userId !== user.id);
+    db.users = db.users.filter(u => u.id !== user.id);
+    saveDb(); return send(res, 200, { ok: true });
+  }
+
+  if (p === '/api/dashboard') {
+    const mine = db.posts.filter(x => x.userId === user.id);
+    const since = Date.now() - 30 * 24 * 3600 * 1000;
+    return send(res, 200, {
+      user: publicUser(user), plan: planOf(user),
+      stats: {
+        accounts: db.accounts.filter(a => a.userId === user.id).length,
+        waiting: mine.filter(x => x.status === 'waiting' || x.status === 'ready').length,
+        sent30: mine.filter(x => x.status === 'sent' && new Date(x.sentAt || x.createdAt) > since).length,
+        failed: mine.filter(x => x.status === 'failed').length
+      },
+      blogsUsed: db.sources.filter(s => s.userId === user.id).length,
+      geminiKeys: db.geminiKeys.filter(k => k.userId === user.id).length,
+      automations: db.automations.filter(a => a.userId === user.id).length,
+      accountsByPlatform: Object.fromEntries(PLATFORMS.map(pl => [pl, db.accounts.filter(a => a.userId === user.id && a.platform === pl).length]))
+    });
+  }
+
+  // accounts
+  if (p === '/api/accounts' && method === 'GET') {
+    return send(res, 200, { accounts: db.accounts.filter(a => a.userId === user.id).map(a => ({ id: a.id, platform: a.platform, label: a.label, meta: a.meta, tokenMasked: mask(decrypt(a.encToken) || ''), createdAt: a.createdAt })) });
+  }
+  if (p === '/api/accounts' && method === 'POST') {
+    const { platform, label, token, meta } = body;
+    if (!PLATFORMS.includes(platform) || !token) return send(res, 400, { error: 'Platform and token/keys required' });
+    const count = db.accounts.filter(a => a.userId === user.id && a.platform === platform).length;
+    if (count >= planOf(user).accountsPerPlatform) return send(res, 403, { error: `Plan limit: ${planOf(user).accountsPerPlatform} ${platform} accounts. Upgrade for more.` });
+    const a = { id: uid(), userId: user.id, platform, label: label || platform, meta: meta || {}, encToken: encrypt(token), createdAt: now() };
+    db.accounts.push(a); notify(user.id, 'Account connected', platform + ' account "' + a.label + '" added.');
+    saveDb(); return send(res, 200, { account: { id: a.id, platform, label: a.label } });
+  }
+  if (p.startsWith('/api/accounts/') && method === 'POST' && p.endsWith('/delete')) {
+    const id = p.split('/')[3];
+    db.accounts = db.accounts.filter(a => !(a.id === id && a.userId === user.id));
+    saveDb(); return send(res, 200, { ok: true });
+  }
+
+  // gemini keys
+  if (p === '/api/gemini' && method === 'GET') {
+    const keys = db.geminiKeys.filter(k => k.userId === user.id)
+      .map(k => ({ id: k.id, masked: mask(decrypt(k.enc) || ''), uses: k.uses || 0, lastUsedAt: k.lastUsedAt || null, testedOk: k.testedOk }));
+    const reset = new Date(); reset.setUTCHours(24, 0, 0, 0);
+    return send(res, 200, { keys, max: 10, models: GEMINI_MODELS, nextResetUtc: reset.toISOString() });
+  }
+  if (p === '/api/gemini' && method === 'POST') {
+    const lines = String(body.keys || '').split('\n').map(s => s.trim()).filter(Boolean);
+    if (!lines.length) return send(res, 400, { error: 'Paste at least one key' });
+    const existing = db.geminiKeys.filter(k => k.userId === user.id).length;
+    if (existing + lines.length > 10) return send(res, 403, { error: 'Maximum 10 Gemini keys' });
+    const results = [];
+    for (const key of lines) {
+      const ok = await geminiTest(key);
+      db.geminiKeys.push({ id: uid(), userId: user.id, enc: encrypt(key), testedOk: ok, uses: 0, createdAt: now() });
+      results.push({ masked: mask(key), testedOk: ok });
+    }
+    saveDb(); return send(res, 200, { added: results });
+  }
+  if (p.startsWith('/api/gemini/') && method === 'POST' && p.endsWith('/delete')) {
+    const id = p.split('/')[3];
+    db.geminiKeys = db.geminiKeys.filter(k => !(k.id === id && k.userId === user.id));
+    saveDb(); return send(res, 200, { ok: true });
+  }
+
+  // sources (blogger / wordpress / rss)
+  if (p === '/api/sources' && method === 'GET') return send(res, 200, { sources: db.sources.filter(s => s.userId === user.id).map(({ encAppPassword, ...rest }) => ({ ...rest, appPasswordSet: !!encAppPassword })) });
+  if (p === '/api/sources' && method === 'POST') {
+    const { kind, name, url, feedUrl, username, appPassword } = body;
+    if (!['blogger','wordpress','rss'].includes(kind) || !name || !url) return send(res, 400, { error: 'Kind, name and address required' });
+    if (db.sources.filter(s => s.userId === user.id).length >= planOf(user).blogs) return send(res, 403, { error: 'Plan blog limit reached' });
+    const s = { id: uid(), userId: user.id, kind, name, url, feedUrl: feedUrl || '', username: username || '', encAppPassword: appPassword ? encrypt(appPassword) : '', createdAt: now() };
+    db.sources.push(s); saveDb();
+    return send(res, 200, { source: { id: s.id, kind, name, url } });
+  }
+  if (p.startsWith('/api/sources/') && method === 'POST' && p.endsWith('/delete')) {
+    const id = p.split('/')[3];
+    db.sources = db.sources.filter(s => !(s.id === id && s.userId === user.id));
+    saveDb(); return send(res, 200, { ok: true });
+  }
+  if (p.startsWith('/api/sources/') && p.endsWith('/articles')) {
+    const id = p.split('/')[3];
+    const s = db.sources.find(x => x.id === id && x.userId === user.id);
+    if (!s) return send(res, 404, { error: 'Source not found' });
+    try {
+      const articles = await fetchArticles(s);
+      const used = new Set(db.usedArticles.filter(u => u.userId === user.id).map(u => u.articleId));
+      return send(res, 200, { articles: articles.map(a => ({ ...a, used: used.has(a.id) })), next: articles.find(a => !used.has(a.id)) || null });
+    } catch (e) { return send(res, 502, { error: e.message }); }
+  }
+
+  // traffic gainer manual actions
+  if (p === '/api/traffic/skip' && method === 'POST') {
+    db.usedArticles.push({ userId: user.id, articleId: body.articleId, at: now(), via: 'skip' });
+    saveDb(); return send(res, 200, { ok: true });
+  }
+  if (p === '/api/traffic/make' && method === 'POST') {
+    if ((db.settings.toolsOff||{})['traffic-gainer']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    const auto = { type: 'traffic', sourceId: body.sourceId, accountId: body.accountId, config: body.config || {} };
+    const post = await buildAutomationPost(user, auto);
+    if (post.status === 'waiting') await processPost(post);
+    return send(res, 200, { post });
+  }
+
+  // automations
+  if (p === '/api/automations' && method === 'GET') return send(res, 200, { automations: db.automations.filter(a => a.userId === user.id) });
+  if (p === '/api/automations' && method === 'POST') {
+    if ((db.settings.toolsOff||{})['auto-post']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    const { type, name, sourceId, accountId, config } = body;
+    if (!['traffic','blog','autopost-ai','autopost-rss','video','pin-blogger','threads-grow','carousel','news-auto','quiz-auto'].includes(type) || !name) return send(res, 400, { error: 'Type and name required' });
+    const count = db.automations.filter(a => a.userId === user.id && a.type === type).length;
+    if (count >= planOf(user).automationsPerTool) return send(res, 403, { error: 'Plan automation limit for this tool reached' });
+    const a = { id: uid(), userId: user.id, type, name, sourceId: sourceId || '', accountId: accountId || '', config: config || {}, active: true, createdAt: now(), slots: [], doneSlots: [] };
+    db.automations.push(a); notify(user.id, 'Automation created', name + ' is active.', 'automation');
+    saveDb(); return send(res, 200, { automation: a });
+  }
+  if (p.startsWith('/api/automations/') && method === 'POST') {
+    const id = p.split('/')[3];
+    const a = db.automations.find(x => x.id === id && x.userId === user.id);
+    if (!a) return send(res, 404, { error: 'Not found' });
+    if (p.endsWith('/toggle')) a.active = !a.active;
+    if (p.endsWith('/delete')) db.automations = db.automations.filter(x => x.id !== id);
+    if (p.endsWith('/run-now')) { const post = await buildAutomationPost(user, a); if (post.status === 'waiting') await processPost(post); saveDb(); return send(res, 200, { post }); }
+    saveDb(); return send(res, 200, { ok: true, automation: a });
+  }
+
+  // composer + posts log
+  if (p === '/api/posts' && method === 'GET') {
+    let posts = db.posts.filter(x => x.userId === user.id);
+    if (url.searchParams.get('status')) posts = posts.filter(x => x.status === url.searchParams.get('status'));
+    if (url.searchParams.get('platform')) posts = posts.filter(x => x.platform === url.searchParams.get('platform'));
+    if (url.searchParams.get('q')) posts = posts.filter(x => (x.text + x.note).toLowerCase().includes(url.searchParams.get('q').toLowerCase()));
+    return send(res, 200, { posts: posts.slice(0, 200) });
+  }
+  if (p === '/api/posts' && method === 'POST') {
+    if ((db.settings.toolsOff||{})['new-post']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    const account = db.accounts.find(a => a.id === body.accountId && a.userId === user.id);
+    if (!account) return send(res, 400, { error: 'Connect/select an account first' });
+    if (!body.text) return send(res, 400, { error: 'Post text required' });
+    const post = queuePost(user, { text: body.text, link: body.link || '', firstComment: body.firstComment || '', accountId: account.id, platform: account.platform, source: 'manual' });
+    saveDb();
+    if (body.sendNow !== false) await processPost(post);
+    return send(res, 200, { post });
+  }
+  if (p.startsWith('/api/posts/') && method === 'POST' && p.endsWith('/retry')) {
+    const id = p.split('/')[3];
+    const post = db.posts.find(x => x.id === id && x.userId === user.id);
+    if (!post) return send(res, 404, { error: 'Not found' });
+    post.attempts = 0; post.status = 'waiting'; post.retryAt = null;
+    await processPost(post);
+    return send(res, 200, { post });
+  }
+
+  if (p === '/api/push/vapid-public-key') { const pu = ensureVapid(); return send(res, 200, { publicKey: pu.publicKey }); }
+  if (p === '/api/push/subscribe' && method === 'POST') {
+    const sub = body.subscription || body;
+    if (!sub || !/^https:\/\//.test(sub.endpoint || '') || !sub.keys || !sub.keys.p256dh || !sub.keys.auth)
+      return send(res, 400, { error: 'Invalid push subscription' });
+    ensureVapid();
+    db.pushSubs = (db.pushSubs || []).filter(s => s.endpoint !== sub.endpoint);
+    db.pushSubs.push({ userId: user.id, endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, at: now() });
+    logEvent('push', 'Push subscription saved for ' + user.email); saveDb();
+    return send(res, 200, { ok: true, subscriptions: db.pushSubs.filter(s => s.userId === user.id).length });
+  }
+  if (p === '/api/push/unsubscribe' && method === 'POST') {
+    const ep = (body.subscription && body.subscription.endpoint) || body.endpoint || '';
+    db.pushSubs = (db.pushSubs || []).filter(s => !(s.userId === user.id && s.endpoint === ep));
+    saveDb(); return send(res, 200, { ok: true });
+  }
+  if (p === '/api/push/test' && method === 'POST') {
+    const r = await pushToUser(user.id, { title: 'DevX AutoPost', body: 'Push notification is working.', url: '/app#/notifications' });
+    return send(res, 200, { ok: true, ...r });
+  }
+  if (p === '/api/notifications') return send(res, 200, { notifications: db.notifications.filter(n => n.userId === user.id).slice(0, 100) });
+  if (p === '/api/notifications/read' && method === 'POST') {
+    db.notifications.forEach(n => { if (n.userId === user.id) n.read = true; });
+    saveDb(); return send(res, 200, { ok: true });
+  }
+
+  // ----- Phase 2/3 tools -----
+  if (p === '/api/tools' && method === 'GET') {
+    return send(res, 200, { tools: Object.entries(TOOLS).map(([id, d]) => ({ id, name: d.name, phase: d.phase, fields: d.fields, dailyLimit: d.daily ? planOf(user)[d.daily] : null, usedToday: todayCount(user.id, id), enabled: !(db.settings.toolsOff || {})[id] })) });
+  }
+  if (p.startsWith('/api/tools/') && method === 'POST' && p.endsWith('/run')) {
+    const toolId = p.split('/')[3];
+    try { const job = await runTool(user, toolId, body.fields || body); return send(res, 200, { job }); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/tool-jobs' && method === 'GET') {
+    let jobs = db.toolJobs.filter(j => j.userId === user.id);
+    if (url.searchParams.get('tool')) jobs = jobs.filter(j => j.tool === url.searchParams.get('tool'));
+    return send(res, 200, { jobs: jobs.slice(0, 100) });
+  }
+  if (p.startsWith('/api/tool-jobs/') && method === 'POST' && p.endsWith('/delete')) {
+    const id = p.split('/')[3];
+    db.toolJobs = db.toolJobs.filter(j => !(j.id === id && j.userId === user.id));
+    saveDb(); return send(res, 200, { ok: true });
+  }
+  if (p === '/api/trending') {
+    if ((db.settings.toolsOff||{})['trending']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    try { return send(res, 200, { country: url.searchParams.get('country') || 'BD', trends: await trending(url.searchParams.get('country')) }); }
+    catch (e) { return send(res, 502, { error: e.message }); }
+  }
+  if (p === '/api/keywords') {
+    if ((db.settings.toolsOff||{})['keywords']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    const seed = url.searchParams.get('q');
+    if (!seed) return send(res, 400, { error: 'Keyword seed required' });
+    try { return send(res, 200, { seed, ideas: await keywordIdeas(seed) }); }
+    catch (e) { return send(res, 502, { error: e.message }); }
+  }
+  if (p === '/api/aeo' && method === 'POST') {
+    if ((db.settings.toolsOff||{})['aeo']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    try { return send(res, 200, await aeoCheck(String(body.url || ''))); }
+    catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  // branding templates
+  if (p === '/api/branding' && method === 'GET') return send(res, 200, { designs: db.branding.filter(b => b.userId === user.id) });
+  if (p === '/api/branding' && method === 'POST') {
+    if ((db.settings.toolsOff||{})['branding']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    if (!body.name) return send(res, 400, { error: 'Design name required' });
+    const d = { id: uid(), userId: user.id, name: body.name, watermark: body.watermark || '', logoUrl: body.logoUrl || '', textColour: body.textColour || '#ffffff', bgColour: body.bgColour || '#000000', bgBehindText: body.bgBehindText !== false, createdAt: now() };
+    db.branding.unshift(d); saveDb(); return send(res, 200, { design: d });
+  }
+  if (p.startsWith('/api/branding/') && method === 'POST' && p.endsWith('/delete')) {
+    const id = p.split('/')[3];
+    db.branding = db.branding.filter(b => !(b.id === id && b.userId === user.id));
+    saveDb(); return send(res, 200, { ok: true });
+  }
+  // reel / editor render
+  if (p === '/api/render' && method === 'POST') {
+    if ((db.settings.toolsOff||{})['video-editor']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    try {
+      const out = await renderVideo(body);
+      const job = { id: uid(), userId: user.id, tool: body.tool || 'reel-render', toolName: body.toolName || 'Reel Render', fields: { title: body.title || '' }, status: 'ready', output: out.url, note: `Rendered ${out.width}x${out.height} MP4, ${out.seconds}s (silent track — add voice/music in editor).`, createdAt: now(), updatedAt: now() };
+      db.toolJobs.unshift(job); saveDb();
+      return send(res, 200, { render: out, job });
+    } catch (e) { return send(res, 500, { error: e.message }); }
+  }
+  // community directory
+  if (p === '/api/community' && method === 'GET') {
+    let list = db.community;
+    const q = (url.searchParams.get('q') || '').toLowerCase();
+    if (q) list = list.filter(c => (c.name + c.category + c.description).toLowerCase().includes(q));
+    return send(res, 200, { entries: list.slice(0, 100) });
+  }
+  if (p === '/api/community' && method === 'POST') {
+    if ((db.settings.toolsOff||{})['community']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
+    if (!body.name || !/^https?:\/\//.test(body.url || '')) return send(res, 400, { error: 'Blog name + full URL required' });
+    const e = { id: uid(), userId: user.id, owner: user.name, name: body.name, url: body.url, category: body.category || 'General', description: body.description || '', createdAt: now() };
+    db.community.unshift(e); saveDb(); return send(res, 200, { entry: e });
+  }
+  if (p.startsWith('/api/community/') && method === 'POST' && p.endsWith('/delete')) {
+    const id = p.split('/')[3];
+    db.community = db.community.filter(c => !(c.id === id && (c.userId === user.id || user.role === 'admin')));
+    saveDb(); return send(res, 200, { ok: true });
+  }
+
+  return send(res, 404, { error: 'Unknown API route' });
+}
+
+// ---------- Admin Control Center API (separate lamp login) ----------
+const CORE_TOOLS = [
+  ['traffic-gainer','Traffic Gainer'],['auto-post','Auto Post'],['new-post','New Post'],['trending','Trending'],
+  ['video-editor','Video Editor'],['keywords','Keyword Research'],['aeo','AEO Checker'],['community','Community'],['branding','Branding Templates']
+];
+function allToolsList() {
+  return CORE_TOOLS.map(([id,name]) => ({ id, name, group: 'Core' }))
+    .concat(Object.entries(TOOLS).map(([id,d]) => ({ id, name: d.name, group: 'Phase ' + d.phase })))
+    .map(t => Object.assign(t, { enabled: !(db.settings.toolsOff || {})[t.id] }));
+}
+function unzipEntries(buf) {
+  // minimal ZIP reader (store + deflate), zero dependencies
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= 0 && i > buf.length - 66000; i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('Not a valid ZIP file');
+  const count = buf.readUInt16LE(eocd + 10); let off = buf.readUInt32LE(eocd + 16);
+  const entries = [];
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error('Corrupt ZIP directory');
+    const method = buf.readUInt16LE(off + 10), compSize = buf.readUInt32LE(off + 20);
+    const nameLen = buf.readUInt16LE(off + 28), extraLen = buf.readUInt16LE(off + 30), commentLen = buf.readUInt16LE(off + 32);
+    const localOff = buf.readUInt32LE(off + 42);
+    const name = buf.toString('utf8', off + 46, off + 46 + nameLen);
+    entries.push({ name, method, compSize, localOff });
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries.map(e => {
+    if (e.name.endsWith('/')) return { name: e.name, data: null };
+    const lo = e.localOff;
+    if (buf.readUInt32LE(lo) !== 0x04034b50) throw new Error('Corrupt ZIP entry: ' + e.name);
+    const nl = buf.readUInt16LE(lo + 26), xl = buf.readUInt16LE(lo + 28);
+    const start = lo + 30 + nl + xl, comp = buf.subarray(start, start + e.compSize);
+    const data = e.method === 0 ? Buffer.from(comp) : e.method === 8 ? zlib.inflateRawSync(comp) : null;
+    if (!data) throw new Error('Unsupported ZIP compression for ' + e.name);
+    return { name: e.name, data };
+  });
+}
+function applyUpdateZip(buf) {
+  let entries = unzipEntries(buf).filter(e => e.data);
+  if (!entries.length) throw new Error('ZIP is empty');
+  // strip single top folder (e.g. devx-autopost-pro/)
+  const first = entries[0].name.split('/')[0];
+  if (entries.every(e => e.name.startsWith(first + '/'))) entries = entries.map(e => ({ name: e.name.slice(first.length + 1), data: e.data })).filter(e => e.name);
+  if (!entries.some(e => e.name === 'server.js')) throw new Error('Update ZIP must contain server.js (full app ZIP)');
+  for (const e of entries) {
+    const norm = path.normalize(e.name);
+    if (norm.startsWith('..') || path.isAbsolute(norm)) throw new Error('Unsafe path in ZIP: ' + e.name);
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupDir = path.join(DATA_DIR, 'backups', 'before-update-' + stamp);
+  fs.mkdirSync(backupDir, { recursive: true });
+  const skip = new Set(['data', 'node_modules', '.git']);
+  (function copyTree(src, dst) {
+    for (const item of fs.readdirSync(src, { withFileTypes: true })) {
+      if (skip.has(item.name)) continue;
+      const s2 = path.join(src, item.name), d2 = path.join(dst, item.name);
+      if (item.isDirectory()) { fs.mkdirSync(d2, { recursive: true }); copyTree(s2, d2); }
+      else fs.copyFileSync(s2, d2);
+    }
+  })(ROOT, backupDir);
+  let applied = 0; const skipped = [];
+  for (const e of entries) {
+    const norm = path.normalize(e.name);
+    if (norm.startsWith('data' + path.sep) || norm === 'data' || norm.startsWith('.env')) { skipped.push(e.name); continue; }
+    const dest = path.join(ROOT, norm);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, e.data); applied++;
+  }
+  logEvent('update', `Update ZIP applied: ${applied} files, backup ${path.basename(backupDir)}`);
+  return { applied, skipped, backup: backupDir, restart: 'Update applied. Data was kept intact.' };
+}
+async function adminApi(req, res, url, body) {
+  const p = url.pathname, method = req.method, st = db.settings;
+  if (p === '/api/admin/overview') {
+    const since = Date.now() - 30 * 24 * 3600 * 1000;
+    return send(res, 200, { version: VERSION, config: publicConfig(), settings: adminSettingsView(), plans: effectivePlans(),
+      totals: { users: db.users.length, blocked: db.users.filter(u => u.blocked).length, posts: db.posts.length,
+        sent30: db.posts.filter(x => x.status === 'sent' && new Date(x.sentAt || x.createdAt) > since).length,
+        failed: db.posts.filter(x => x.status === 'failed').length, automations: db.automations.length,
+        accounts: db.accounts.length, sources: db.sources.length, toolJobs: db.toolJobs.length, broadcasts: db.broadcasts.length },
+      recentUsers: db.users.slice(-8).reverse().map(publicUser), recentLogs: db.logs.slice(0, 12) });
+  }
+  if (p === '/api/admin/users') {
+    const q = (url.searchParams.get('q') || '').toLowerCase();
+    let users = db.users.map(publicUser);
+    if (q) users = users.filter(u => (u.name + ' ' + u.email).toLowerCase().includes(q));
+    const pendingResets = (db.passwordResets || []).filter(r => !r.used && r.expires > Date.now())
+      .map(r => ({ id: r.id, email: r.email, resetUrl: r.resetUrl, expires: new Date(r.expires).toISOString(), createdAt: r.createdAt }));
+    return send(res, 200, { users: users.reverse(), plans: effectivePlans(), pendingResets });
+  }
+  if (p === '/api/admin/user-action' && method === 'POST') {
+    const u = db.users.find(x => x.id === body.userId);
+    if (!u) return send(res, 404, { error: 'User not found' });
+    if (body.action === 'plan') { if (!PLANS[body.plan]) return send(res, 400, { error: 'Invalid plan' }); u.plan = body.plan; notify(u.id, 'Plan updated', 'Your plan is now ' + effectivePlans()[body.plan].name + '.'); }
+    else if (body.action === 'block') { u.blocked = true; for (const k of Object.keys(db.sessions)) if (db.sessions[k].userId === u.id) delete db.sessions[k]; }
+    else if (body.action === 'unblock') u.blocked = false;
+    else if (body.action === 'role') { if (!['admin','user'].includes(body.role)) return send(res, 400, { error: 'Invalid role' }); u.role = body.role; }
+    else if (body.action === 'delete') {
+      for (const k of ['accounts','geminiKeys','sources','automations','posts','notifications','usedArticles','branding','toolJobs']) db[k] = db[k].filter(x => x.userId !== u.id); db.pushSubs = (db.pushSubs || []).filter(x => x.userId !== u.id);
+      db.users = db.users.filter(x => x.id !== u.id);
+    } else return send(res, 400, { error: 'Unknown action' });
+    logEvent('admin', `User ${body.action}: ${u.email}`); saveDb();
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/admin/site' && method === 'POST') {
+    if (body.maintenance !== undefined) st.maintenance = !!body.maintenance;
+    if (body.maintenanceMessage !== undefined) st.maintenanceMessage = String(body.maintenanceMessage).slice(0, 500);
+    if (body.registration !== undefined) st.registration = !!body.registration;
+    logEvent('admin', `Site control: maintenance=${st.maintenance} registration=${st.registration}`); saveDb();
+    return send(res, 200, { settings: adminSettingsView() });
+  }
+  if (p === '/api/admin/tools') return send(res, 200, { tools: allToolsList() });
+  if (p === '/api/admin/tool-toggle' && method === 'POST') {
+    st.toolsOff[body.toolId] = !body.enabled;
+    if (body.enabled) delete st.toolsOff[body.toolId];
+    logEvent('admin', `Tool ${body.toolId} -> ${body.enabled ? 'ON' : 'OFF'}`); saveDb();
+    return send(res, 200, { tools: allToolsList() });
+  }
+  if (p === '/api/admin/plans' && method === 'POST') {
+    const ov = {};
+    for (const k of Object.keys(PLANS)) {
+      const src = (body.plans || {})[k] || {}; ov[k] = {};
+      for (const f of ['price','accountsPerPlatform','blogs','automationsPerTool','videosPerDay','shortsPerDay']) {
+        const v = Number(src[f]); if (Number.isFinite(v) && v >= 0) ov[k][f] = Math.round(v);
+      }
+      if (src.ads !== undefined) ov[k].ads = !!src.ads;
+    }
+    st.plansOverride = ov; logEvent('admin', 'Plans & limits updated'); saveDb();
+    return send(res, 200, { plans: effectivePlans() });
+  }
+  if (p === '/api/admin/branding' && method === 'POST') {
+    for (const f of ['brandName','channelName','channelUrl','supportUrl','buyUrl','announcement'])
+      if (body[f] !== undefined) st[f] = String(body[f]).slice(0, 500);
+    if (body.logoUrl !== undefined) st.logoUrl = String(body.logoUrl).slice(0, 1200000);
+    st.youtube = st.youtube || { channelName: 'The StoryVerse', channelUrl: 'https://www.youtube.com/@TheStoryVerseShort', videos: [] };
+    if (body.ytChannelName !== undefined) st.youtube.channelName = String(body.ytChannelName).slice(0, 120);
+    if (body.ytChannelUrl !== undefined) st.youtube.channelUrl = String(body.ytChannelUrl).slice(0, 500);
+    if (body.ytVideos !== undefined) st.youtube.videos = parseYoutubeVideos(body.ytVideos);
+    if (body.statsBase && typeof body.statsBase === 'object') {
+      st.statsBase = st.statsBase || {};
+      for (const k of ['users','articles','postsSent','videos','communityPosts','countries'])
+        if (body.statsBase[k] !== undefined) st.statsBase[k] = Math.max(0, Math.floor(Number(body.statsBase[k]) || 0));
+    }
+    logEvent('admin', 'Branding updated'); saveDb();
+    return send(res, 200, { config: publicConfig() });
+  }
+  if (p === '/api/admin/broadcasts' && method === 'GET') return send(res, 200, { broadcasts: db.broadcasts });
+  if (p === '/api/admin/broadcast' && method === 'POST') {
+    if (!body.title) return send(res, 400, { error: 'Broadcast title required' });
+    const b = { id: uid(), title: String(body.title).slice(0, 200), body: String(body.body || '').slice(0, 1000), at: now(), sentTo: db.users.length };
+    db.broadcasts.unshift(b);
+    for (const u of db.users) db.notifications.unshift({ id: uid(), userId: u.id, title: b.title, body: b.body, read: false, at: b.at, broadcastId: b.id });
+    logEvent('admin', 'Broadcast sent to ' + b.sentTo + ' users: ' + b.title); saveDb();
+    setImmediate(() => { for (const u of db.users) { const n = userPrefs(u).notif; if (n.push && n.news) pushToUser(u.id, { title: b.title, body: b.body, url: '/app#/notifications' }).catch(() => {}); } });
+    return send(res, 200, { broadcast: b });
+  }
+  if (p.startsWith('/api/admin/broadcast/') && method === 'POST' && p.endsWith('/delete')) {
+    const id = p.split('/')[4];
+    db.broadcasts = db.broadcasts.filter(b => b.id !== id);
+    db.notifications = db.notifications.filter(n => n.broadcastId !== id);
+    logEvent('admin', 'Broadcast deleted'); saveDb();
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/admin/logs') {
+    return send(res, 200, { logs: db.logs.slice(0, 200),
+      posts: db.posts.slice(0, 100).map(x => ({ id: x.id, userId: x.userId, platform: x.platform, status: x.status, title: (x.title || x.text || '').slice(0, 120), note: x.note || '', at: x.createdAt })),
+      automations: db.automations.slice(0, 100).map(a => ({ id: a.id, userId: a.userId, kind: a.kind, name: a.name, enabled: a.enabled !== false, at: a.createdAt })),
+      errors: db.logs.filter(l => l.type === 'error').concat(db.posts.filter(x => x.status === 'failed').map(x => ({ id: x.id, type: 'post-failed', message: (x.note || x.title || 'failed'), at: x.createdAt }))).slice(0, 100) });
+  }
+  if (p === '/api/admin/update' && method === 'POST') {
+    st.update = { latestVersion: String(body.latestVersion || '').slice(0, 30), message: String(body.message || '').slice(0, 500),
+      downloadUrl: String(body.downloadUrl || '').slice(0, 500), displayVersion: String(body.displayVersion || '').slice(0, 30) };
+    logEvent('update', 'Update published: ' + (st.update.latestVersion || '(cleared)')); saveDb();
+    return send(res, 200, { config: publicConfig() });
+  }
+  if (p === '/api/admin/update-upload' && method === 'POST') {
+    try {
+      const buf = Buffer.from(String(body.zipBase64 || ''), 'base64');
+      if (!buf.length) return send(res, 400, { error: 'No ZIP received' });
+      const result = applyUpdateZip(buf); saveDb();
+      return send(res, 200, { ok: true, result });
+    } catch (e) { logEvent('error', 'Update upload failed: ' + e.message); saveDb(); return send(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/admin/auth-settings' && method === 'GET') {
+    return send(res, 200, { settings: adminSettingsView(),
+      googleRedirectUri: siteBase(req) + '/api/auth/google/callback' });
+  }
+  if (p === '/api/admin/auth-settings' && method === 'POST') {
+    if (body.siteUrl !== undefined) st.siteUrl = String(body.siteUrl || '').trim().replace(/\/$/, '');
+    st.google = st.google || { clientId: '', encClientSecret: '' };
+    if (body.googleClientId !== undefined) st.google.clientId = String(body.googleClientId || '').trim();
+    if (body.googleClientSecret) st.google.encClientSecret = encrypt(String(body.googleClientSecret).trim());
+    if (body.clearGoogleSecret) st.google.encClientSecret = '';
+    st.smtp = st.smtp || { host: '', port: 587, secure: false, user: '', encPass: '', from: '' };
+    if (body.smtpHost !== undefined) st.smtp.host = String(body.smtpHost || '').trim();
+    if (body.smtpPort !== undefined) st.smtp.port = Math.min(65535, Math.max(1, Number(body.smtpPort) || 587));
+    if (body.smtpSecure !== undefined) st.smtp.secure = !!body.smtpSecure;
+    if (body.smtpUser !== undefined) st.smtp.user = String(body.smtpUser || '').trim();
+    if (body.smtpFrom !== undefined) st.smtp.from = String(body.smtpFrom || '').trim();
+    if (body.smtpPass) st.smtp.encPass = encrypt(String(body.smtpPass));
+    if (body.clearSmtpPass) st.smtp.encPass = '';
+    logEvent('admin', 'Login settings updated (Google/SMTP)'); saveDb();
+    return send(res, 200, { settings: adminSettingsView(), googleRedirectUri: siteBase(req) + '/api/auth/google/callback' });
+  }
+  if (p === '/api/admin/smtp-test' && method === 'POST') {
+    const to = String(body.to || '').trim();
+    if (!to) return send(res, 400, { error: 'Enter a test email address' });
+    try {
+      await sendMail({ to, subject: 'DevX AutoPost SMTP test', text: 'SMTP is working. Password reset emails will be sent from here.\n— Dev X Sabbir' });
+      logEvent('admin', 'SMTP test email sent to ' + to); saveDb();
+      return send(res, 200, { ok: true, message: 'Test email sent to ' + to });
+    } catch (e) { return send(res, 400, { error: e.message }); }
+  }
+  if (p === '/api/admin/password' && method === 'POST') {
+    if (!verifyPassword(String(body.currentPassword || ''), db.adminAuth.passwordHash)) return send(res, 400, { error: 'Current admin password is wrong' });
+    if (!body.newPassword || String(body.newPassword).length < 6) return send(res, 400, { error: 'New password must be 6+ chars' });
+    db.adminAuth.passwordHash = hashPassword(String(body.newPassword));
+    logEvent('admin', 'Admin password changed'); saveDb();
+    return send(res, 200, { ok: true });
+  }
+  return send(res, 404, { error: 'Unknown admin route' });
+}
+
+// ---------- static ----------
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const server = http.createServer(async (req, res) => {
+  await supaReady;
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+    if (url.pathname.startsWith('/renders/')) {
+      const f = path.join(RENDER_DIR, path.basename(url.pathname));
+      if (!fs.existsSync(f)) { res.writeHead(404); return res.end('Not found'); }
+      res.writeHead(200, { 'Content-Type': 'video/mp4' }); return res.end(fs.readFileSync(f));
+    }
+    const pageRoutes = { '/': '/site.html', '/tools': '/site.html', '/blog': '/site.html', '/community': '/site.html',
+      '/pricing': '/site.html', '/faq': '/site.html', '/about': '/site.html', '/privacy': '/site.html',
+      '/terms': '/site.html', '/disclaimer': '/site.html', '/contact': '/site.html', '/app': '/app.html', '/admin': '/admin.html' };
+    let file = pageRoutes[url.pathname] || (url.pathname.startsWith('/app/') ? '/app.html' : url.pathname);
+    const full = path.join(ROOT, 'public', path.normalize(file));
+    if (!full.startsWith(path.join(ROOT, 'public')) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      // SPA fallback
+      const idx = path.join(ROOT, 'public', url.pathname.startsWith('/app') ? 'app.html' : 'site.html');
+      res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(fs.readFileSync(idx));
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
+    res.end(fs.readFileSync(full));
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) send(res, 500, { error: 'Server error' });
+  }
+});
+if (require.main === module) server.listen(PORT, () => console.log(`DevX AutoPost v${VERSION} by ${BRAND} — http://localhost:${PORT}`));
+module.exports = server;

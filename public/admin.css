@@ -1,0 +1,74 @@
+/* DevX AutoPost Admin — VIP style by Dev X Sabbir */
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#070b16;--panel:#0e1628;--panel2:#14203a;--line:#223254;--text:#e8eefc;--muted:#93a4c7;--em:#10b981;--amber:#f59e0b;--red:#ef4444;--gold:#fbbf24}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+a{color:var(--em);text-decoration:none}
+button{cursor:pointer;border:0;border-radius:10px;padding:9px 15px;background:var(--em);color:#04150e;font-weight:700;font-size:14.5px}
+button:hover{filter:brightness(1.12)}
+button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+button.danger{background:var(--red);color:#fff}
+button.small{padding:5px 10px;font-size:13px}
+input,select,textarea{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--text);font-size:15px;margin:4px 0 12px}
+label{font-size:13px;color:var(--muted);font-weight:600}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
+.muted{color:var(--muted);font-size:14px}
+.pill{display:inline-block;padding:2px 11px;border-radius:999px;border:1px solid var(--line);font-size:12px;font-weight:700}
+.pill.on{color:#052e22;background:var(--em);border-color:var(--em)}
+.pill.off{color:#fecaca;background:#450a0a;border-color:var(--red)}
+.pill.warn{color:var(--amber);border-color:var(--amber)}
+.err{background:#450a0a;border:1px solid var(--red);color:#fecaca;padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:14px}
+.okmsg{background:#052e22;border:1px solid var(--em);color:#a7f3d0;padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.stat{background:linear-gradient(160deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;padding:16px}
+.stat b{font-size:28px;display:block}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row>*{flex:1}.row>.narrow{flex:0 0 auto}
+/* layout */
+.shell{display:flex;min-height:100vh}
+.side{width:248px;flex:0 0 248px;background:linear-gradient(180deg,#0c1428,#080f1f);border-right:1px solid var(--line);padding:18px 12px;position:sticky;top:0;height:100vh;overflow:auto}
+.brand{display:flex;gap:11px;align-items:center;padding:2px 6px 12px;border-bottom:1px solid var(--line)}
+.logo-ring{width:46px;height:46px;flex:0 0 46px;border-radius:50%;padding:3px;background:conic-gradient(#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00);animation:spin 6s linear infinite;box-shadow:0 0 18px #10b98166}
+.logo-ring>div{width:100%;height:100%;border-radius:50%;background:#0b1220;display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--em);font-size:17px;overflow:hidden}
+.logo-ring img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+@keyframes spin{to{filter:hue-rotate(360deg)}}
+.brand h2{font-size:16.5px;line-height:1.2}.brand small{color:var(--muted)}
+.side h4{color:var(--gold);font-size:11px;letter-spacing:1.6px;margin:18px 8px 6px;text-transform:uppercase}
+.side nav{display:flex;flex-direction:column;gap:2px}
+.side nav a{color:var(--muted);padding:9px 11px;border-radius:9px;font-weight:600;font-size:14.5px}
+.side nav a:hover,.side nav a.on{background:var(--panel2);color:var(--text);box-shadow:inset 3px 0 0 var(--em)}
+.main{flex:1;padding:20px;max-width:1080px;margin:0 auto;width:100%;min-width:0}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:18px;flex-wrap:wrap}
+h1{font-size:24px}h2{font-size:18px;margin-bottom:10px}
+.menu-btn{display:none}
+.switch{position:relative;width:52px;height:28px;flex:0 0 52px;cursor:pointer}
+.switch input{display:none}
+.switch span{position:absolute;inset:0;background:#334155;border-radius:999px;transition:.2s}
+.switch span:before{content:'';position:absolute;width:22px;height:22px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s}
+.switch input:checked+span{background:var(--em)}
+.switch input:checked+span:before{left:27px}
+.tool-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 4px;border-bottom:1px solid var(--line)}
+@media(max-width:820px){
+  .side{position:fixed;left:-260px;z-index:60;transition:left .2s;box-shadow:0 0 40px #000c}
+  .side.open{left:0}.menu-btn{display:inline-block}.main{padding:14px}
+  table{font-size:13px}td,th{padding:7px 5px}
+}
+/* ---------- lamp login ---------- */
+.lamp-wrap{min-height:100vh;background:#000;color:#fff;position:relative;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px}
+.stars{position:absolute;inset:0;pointer-events:none}
+.stars i{position:absolute;background:#fff;border-radius:50%;animation:tw 2.6s ease-in-out infinite}
+@keyframes tw{0%,100%{opacity:.25}50%{opacity:1}}
+.lamp-scene{position:relative;text-align:center;z-index:2;transition:opacity .5s}
+.lamp{font-size:74px;cursor:pointer;filter:drop-shadow(0 0 26px #fde68a);user-select:none}
+.beam{width:340px;max-width:82vw;height:190px;margin:-14px auto 0;background:linear-gradient(180deg,rgba(253,230,138,.34),rgba(253,230,138,0));clip-path:polygon(42% 0,58% 0,100% 100%,0 100%);filter:blur(2px)}
+.glass{width:100%;max-width:400px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(14px);border-radius:20px;padding:26px;margin-top:-70px;position:relative;z-index:3;box-shadow:0 24px 60px #000c}
+.glass h1{font-size:23px;text-align:center}
+.glass .sub{text-align:center;color:#cbd5e1;font-size:14px;margin:5px 0 18px}
+.glass label{color:#cbd5e1}
+.glass input{background:rgba(0,0,0,.45);border-color:rgba(255,255,255,.25);color:#fff}
+.pw-wrap{position:relative}.pw-wrap button{position:absolute;right:6px;top:9px;background:transparent;color:#fde68a;padding:4px 8px;font-size:13px}
+.glass .main-btn{width:100%;background:linear-gradient(90deg,#f59e0b,#fbbf24);color:#1a1000;padding:12px;font-size:16px}
+.watermark{position:absolute;bottom:16px;left:0;right:0;text-align:center;color:rgba(255,255,255,.45);font-size:13px;letter-spacing:2px;z-index:2}
+.lights-off .lamp{filter:grayscale(1) brightness(.35)}
+.lights-off .beam,.lights-off .stars{opacity:0}
+.lights-off .glass{opacity:.28}
