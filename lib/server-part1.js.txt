@@ -16,7 +16,7 @@ const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL ? '/tmp/devx-autopost-data' : path.join(ROOT, 'data'));
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const RENDER_DIR = path.join(DATA_DIR, 'renders');
-const VERSION = '1.5.9';
+const VERSION = '1.5.10';
 const BRAND = 'Dev X Sabbir';
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -24,7 +24,12 @@ fs.mkdirSync(RENDER_DIR, { recursive: true });
 
 // ---------- encryption (AES-256-GCM) for tokens / API keys ----------
 function loadKey() {
+  // v1.5.10 ROOT FIX: on Vercel DATA_DIR is ephemeral /tmp, so a random
+  // .local-key differed per serverless instance — tokens encrypted on one
+  // instance failed decrypt on another ("token missing", blank mask) for
+  // EVERY platform. Derive a stable key from an existing stable env secret.
   if (process.env.ENCRYPTION_KEY) return crypto.createHash('sha256').update(process.env.ENCRYPTION_KEY).digest();
+  if (process.env.SUPABASE_SERVICE_KEY) return crypto.createHash('sha256').update('devx-autopost-enc-v1:' + process.env.SUPABASE_SERVICE_KEY).digest();
   const kf = path.join(DATA_DIR, '.local-key');
   if (!fs.existsSync(kf)) fs.writeFileSync(kf, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
   return Buffer.from(fs.readFileSync(kf, 'utf8').trim(), 'hex');
@@ -491,7 +496,8 @@ async function geminiTest(key) {
 async function postToFacebook(account, post) {
   const token = decrypt(account.encToken);
   const pageId = account.meta.pageId;
-  if (!token || !pageId) throw new Error('Facebook Page ID / token missing');
+  if (!token) throw new Error('Facebook token cannot be decrypted — reconnect the account in Accounts');
+  if (!pageId) throw new Error('Facebook Page ID missing — reconnect with Page ID');
   const params = new URLSearchParams({ message: post.text, access_token: token });
   if (post.link) params.set('link', post.link);
   const r = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`, { method: 'POST', body: params, signal: AbortSignal.timeout(30000) });
@@ -509,7 +515,8 @@ async function postToFacebook(account, post) {
 async function postToTelegram(account, post) {
   const token = decrypt(account.encToken);
   const chat = account.meta.channel;
-  if (!token || !chat) throw new Error('Telegram bot token / channel missing');
+  if (!token) throw new Error('Telegram token cannot be decrypted — reconnect the account in Accounts');
+  if (!chat) throw new Error('Telegram channel missing — reconnect with @channel');
   const text = post.text + (post.link ? '\n' + post.link : '');
   const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },

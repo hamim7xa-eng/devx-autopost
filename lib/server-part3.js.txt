@@ -38,15 +38,27 @@
 
   // accounts
   if (p === '/api/accounts' && method === 'GET') {
-    return send(res, 200, { accounts: db.accounts.filter(a => a.userId === user.id).map(a => ({ id: a.id, platform: a.platform, label: a.label, meta: a.meta, tokenMasked: mask(decrypt(a.encToken) || ''), createdAt: a.createdAt })) });
+    return send(res, 200, { accounts: db.accounts.filter(a => a.userId === user.id).map(a => { const ok = !!decrypt(a.encToken); return { id: a.id, platform: a.platform, label: a.label, meta: a.meta, tokenOk: ok, tokenMasked: ok ? mask(decrypt(a.encToken)) : '⚠ reconnect needed', createdAt: a.createdAt }; }) });
   }
   if (p === '/api/accounts' && method === 'POST') {
-    const { platform, label, token, meta } = body;
+    const { platform, label, meta } = body; const token = String(body.token || '').trim();
     if (!PLATFORMS.includes(platform) || !token) return send(res, 400, { error: 'Platform and token/keys required' });
-    const count = db.accounts.filter(a => a.userId === user.id && a.platform === platform).length;
-    if (count >= planOf(user).accountsPerPlatform) return send(res, 403, { error: `Plan limit: ${planOf(user).accountsPerPlatform} ${platform} accounts. Upgrade for more.` });
-    const a = { id: uid(), userId: user.id, platform, label: label || platform, meta: meta || {}, encToken: encrypt(token), createdAt: now() };
-    db.accounts.push(a); notify(user.id, 'Account connected', platform + ' account "' + a.label + '" added.');
+    const cleanMeta = { pageId: String((meta || {}).pageId || '').trim(), channel: String((meta || {}).channel || '').trim() };
+    if (platform === 'telegram' && !cleanMeta.channel) return send(res, 400, { error: 'Telegram channel (@yourchannel) required' });
+    if (['facebook','instagram'].includes(platform) && !cleanMeta.pageId) return send(res, 400, { error: 'Page ID / IG user ID required' });
+    // Reconnect (same platform+label or same channel/page) updates the old
+    // record in place — automations keep pointing at the same account id.
+    const lbl = String(label || platform).trim();
+    let a = db.accounts.find(x => x.userId === user.id && x.platform === platform &&
+      (x.label === lbl || (cleanMeta.channel && (x.meta || {}).channel === cleanMeta.channel) || (cleanMeta.pageId && (x.meta || {}).pageId === cleanMeta.pageId)));
+    if (!a) {
+      const count = db.accounts.filter(x => x.userId === user.id && x.platform === platform).length;
+      if (count >= planOf(user).accountsPerPlatform) return send(res, 403, { error: `Plan limit: ${planOf(user).accountsPerPlatform} ${platform} accounts. Upgrade for more.` });
+      a = { id: uid(), userId: user.id, platform, createdAt: now() }; db.accounts.push(a);
+    }
+    a.label = lbl; a.meta = cleanMeta; a.encToken = encrypt(token); a.updatedAt = now();
+    if (decrypt(a.encToken) !== token) return send(res, 500, { error: 'Token encryption check failed — not saved' });
+    notify(user.id, 'Account connected', platform + ' account "' + a.label + '" added.');
     saveDb(); return send(res, 200, { account: { id: a.id, platform, label: a.label } });
   }
   if (p.startsWith('/api/accounts/') && method === 'POST' && p.endsWith('/delete')) {
