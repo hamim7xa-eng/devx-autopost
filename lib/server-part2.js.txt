@@ -326,7 +326,9 @@ async function api(req, res, url) {
   if (p === '/api/admin-auth/status') return send(res, 200, { setup: !db.adminAuth.passwordHash, loggedIn: isAdmin, config: publicConfig() });
   if (p === '/api/admin-auth/setup' && method === 'POST') {
     if (db.adminAuth.passwordHash) return send(res, 409, { error: 'Admin password already set. Log in instead.' });
+    if (!body.email || !String(body.email).includes('@')) return send(res, 400, { error: 'Admin email is required' });
     if (!body.password || String(body.password).length < 6) return send(res, 400, { error: 'Admin password must be 6+ chars' });
+    db.adminAuth.email = String(body.email).trim().toLowerCase();
     db.adminAuth.passwordHash = hashPassword(String(body.password)); logEvent('admin', 'Admin password set (first setup)');
     const sid = uid(); db.adminSessions[sid] = { expires: Date.now() + 7 * 24 * 3600 * 1000 }; saveDb();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `dxs_admin=${sid}; HttpOnly; Path=/; Max-Age=${7 * 24 * 3600}; SameSite=Lax` });
@@ -334,7 +336,11 @@ async function api(req, res, url) {
   }
   if (p === '/api/admin-auth/login' && method === 'POST') {
     if (!db.adminAuth.passwordHash) return send(res, 409, { error: 'Set admin password first (setup)' });
-    if (!verifyPassword(String(body.password || ''), db.adminAuth.passwordHash)) { logEvent('error', 'Failed admin login'); saveDb(); return send(res, 401, { error: 'Wrong admin password' }); }
+    const adminEmail = String(body.email || '').trim().toLowerCase();
+    if (!adminEmail || !adminEmail.includes('@')) return send(res, 400, { error: 'Admin email is required' });
+    if (db.adminAuth.email && adminEmail !== db.adminAuth.email) { logEvent('error', 'Failed admin login (email)'); saveDb(); return send(res, 401, { error: 'Wrong admin email or password' }); }
+    if (!verifyPassword(String(body.password || ''), db.adminAuth.passwordHash)) { logEvent('error', 'Failed admin login'); saveDb(); return send(res, 401, { error: 'Wrong admin email or password' }); }
+    if (!db.adminAuth.email) db.adminAuth.email = adminEmail; // legacy password-only setup: first correct login binds email
     const sid = uid(); db.adminSessions[sid] = { expires: Date.now() + 7 * 24 * 3600 * 1000 }; logEvent('admin', 'Admin logged in'); saveDb();
     res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `dxs_admin=${sid}; HttpOnly; Path=/; Max-Age=${7 * 24 * 3600}; SameSite=Lax` });
     return res.end(JSON.stringify({ ok: true }));

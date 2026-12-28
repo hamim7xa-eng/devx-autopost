@@ -262,3 +262,9 @@ img{max-width:100%}
 .stage{min-height:400px}
 @media(max-width:560px){.stage{min-height:400px}}
 .hero{overflow:hidden}
+/* v1.5.11 */
+.btn{background:linear-gradient(135deg,#10b981,#059669);color:#fff!important;box-shadow:0 10px 24px #05966940;border:1px solid #047857}
+.btn:hover{color:#fff!important}
+.btn.ghost{background:var(--panel);color:var(--text)!important;border:1px solid var(--line);box-shadow:none}
+.sheet .btn,.footer .btn,footer .btn{color:#fff!important}
+.card,.price,.oc,.live-band{box-shadow:none!important}

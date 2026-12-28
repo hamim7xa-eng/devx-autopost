@@ -315,3 +315,45 @@ a.upsell:hover{transform:translateY(-2px);box-shadow:0 16px 36px #d9770633}
 .notif-side{display:flex;flex-direction:column;gap:16px}
 .notif-side .card{margin-bottom:0}
 @media(max-width:900px){.notif-page{grid-template-columns:1fr}}
+/* v1.5.11 screenshot fixes */
+.card,.plan-card2,.steps-strip div{box-shadow:none!important;border:1px solid var(--line);border-radius:16px}
+.card{padding:18px}
+.burger-lines{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:20px;height:20px;margin:auto}
+.burger-lines i{display:block;width:18px;height:2.5px;border-radius:99px;background:#1f2937}
+.theme-mode-btn{min-width:150px;min-height:48px;border-radius:999px;background:linear-gradient(135deg,#f59e0b,#fcd34d);color:#451a03;font-size:16px}
+[data-theme="dark"] .theme-mode-btn{background:linear-gradient(135deg,#0ea5e9,#10b981);color:#fff}
+.logout-settings{width:100%;min-height:48px}
+.danger-card{border-color:#dc262655!important}
+.delete-account-btn{width:100%;min-height:50px;background:linear-gradient(135deg,#dc2626,#991b1b);color:#fff}
+.buy-card{flex-wrap:wrap}
+.buy-card .see-plans{flex:0 0 auto;text-align:center}
+@media(max-width:640px){.buy-card{flex-direction:column;align-items:stretch;text-align:left}.buy-card .see-plans{width:100%}.plan-grid{grid-template-columns:1fr}}
+.plan-cream{color:#1f2937!important}
+.plan-cream .plan-big,.plan-cream h3,.plan-cream .plan-price{color:#111827}
+.plan-cream .plan-big-sub,.plan-cream .plan-price span{color:#6b7280}
+.plan-cream .plan-ticks li{color:#374151;border-bottom:1px solid #e7cf8f}
+.appbar{overflow:visible}
+
+/* v1.5.12: sidebar scrolls fully on mobile (many options), logout only in Settings */
+.side{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding-bottom:32px}
+@media(max-width:1020px){.side{height:100dvh;max-height:100dvh}}
+
+/* v1.5.14 boxes straight: 1-line titles, equal heights, aligned buttons */
+.grid,.grid2{align-items:stretch}
+.tool-card{display:flex;flex-direction:column;height:100%}
+.tool-card b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+.tool-desc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.6em}
+.tool-card .open-wrap{margin-top:auto}
+.stat b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card>h2,.card>h3{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* profile button right side (old logout spot), no empty gap */
+.appbar-profile{margin-left:0;flex:0 0 auto}
+@media(max-width:640px){.appbar-ptxt{display:none}}
+/* hamburger 3 lines dead-centre */
+.menu-btn{display:none}
+@media(max-width:1020px){.menu-btn{display:grid;place-items:center;width:44px;height:44px;padding:0;flex:0 0 44px}}
+.burger-lines{margin:0;align-items:center}
+
+/* v1.5.14 mobile overflow: long URLs + posts table */
+.card{overflow-wrap:anywhere}
+.main-col table{display:block;overflow-x:auto;max-width:100%}

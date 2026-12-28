@@ -3,11 +3,20 @@
 const app = document.getElementById('app');
 let CFG = {};
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const apiCache = new Map(), apiInflight = new Map();
 async function api(path, body) {
-  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-  return j;
+  if (!body) { const hit = apiCache.get(path); if (hit && Date.now() - hit.at < 10000) return hit.data;
+    if (apiInflight.has(path)) return apiInflight.get(path);
+    const pr = apiRaw(path).then(d => { apiCache.set(path,{at:Date.now(),data:d}); apiInflight.delete(path); return d; }, e => { apiInflight.delete(path); throw e; });
+    apiInflight.set(path, pr); return pr; }
+  apiCache.clear(); return apiRaw(path, body);
+}
+async function apiRaw(path, body) {
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 8000);
+  try { const r = await fetch(path, { signal: ctl.signal, ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j; } finally { clearTimeout(timer); }
 }
 function msg(t, ok) { const m = document.getElementById('msg'); if (m) m.innerHTML = `<div class="${ok ? 'okmsg' : 'err'}">${esc(t)}</div>`; }
 function form(id, fn) { const f = document.getElementById(id); if (f) f.onsubmit = async e => { e.preventDefault(); try { await fn(Object.fromEntries(new FormData(f))); } catch (err) { msg(err.message); } }; }
@@ -30,6 +39,8 @@ function lampPage(setup) {
       <p class="sub">DevX AutoPost · ${esc(CFG.brandName || 'Dev X Sabbir')}</p>
       <div id="msg"></div>
       <form id="f">
+        <label>Admin email</label>
+        <input name="email" type="email" required autocomplete="username" placeholder="admin@example.com">
         <label>${setup ? 'Set admin password (first setup)' : 'Admin password'}</label>
         <div class="pw-wrap"><input name="password" id="pw" type="password" required minlength="6" autocomplete="current-password">
         <button type="button" id="pwToggle">Show</button></div>
@@ -45,11 +56,13 @@ function lampPage(setup) {
   tog('pwToggle', 'pw'); tog('pwToggle2', 'pw2');
   form('f', async d => {
     if (setup && d.password !== d.confirm) throw new Error('Passwords do not match');
-    await api('/api/admin-auth/' + (setup ? 'setup' : 'login'), { password: d.password });
+    await api('/api/admin-auth/' + (setup ? 'setup' : 'login'), { email: d.email, password: d.password });
     location.hash = '#/dashboard'; route();
   });
 }
 
+window.toggleAdminSide = () => { const s=document.getElementById('side'),o=document.getElementById('sideOverlay'); const open=s&&s.classList.toggle('open'); if(o)o.classList.toggle('on',!!open); };
+window.closeAdminSide = () => { const s=document.getElementById('side'),o=document.getElementById('sideOverlay'); if(s)s.classList.remove('open'); if(o)o.classList.remove('on'); };
 /* ---------- VIP shell ---------- */
 const NAV = [
   ['Main', [['dashboard','🏠 Dashboard'],['users','👥 Users'],['broadcast','📣 Broadcast']]],
@@ -58,6 +71,7 @@ const NAV = [
 ];
 function shell(page, title, inner) {
   app.innerHTML = `<div class="shell">
+    <div class="side-overlay" id="sideOverlay" onclick="closeAdminSide()"></div>
     <aside class="side" id="side">
       <div class="brand">
         <div class="logo-ring"><div>${CFG.logoUrl ? `<img src="${esc(CFG.logoUrl)}" alt="">` : 'DX'}</div></div>
@@ -70,13 +84,14 @@ function shell(page, title, inner) {
     </aside>
     <main class="main">
       <div class="topbar"><div class="row" style="flex:0 0 auto">
-        <button class="ghost menu-btn narrow" onclick="document.getElementById('side').classList.toggle('open')">☰</button>
+        <button class="ghost menu-btn narrow" onclick="toggleAdminSide()">☰</button>
         <h1>${esc(title)}</h1></div>
         <span class="pill on">● CONNECTED</span></div>
       <div id="msg"></div>${inner}
       <p class="muted" style="margin-top:24px">DevX AutoPost Admin · Developer X Sabbir</p>
     </main></div>`;
   document.getElementById('logout').onclick = async e => { e.preventDefault(); await api('/api/admin-auth/logout', {}); location.hash = '#/login'; route(); };
+  document.querySelectorAll('#side nav a').forEach(a => a.addEventListener('click', () => closeAdminSide()));
 }
 const stat = (v, l) => `<div class="stat"><b>${esc(v)}</b><span class="muted">${esc(l)}</span></div>`;
 const toggle = (id, on, fn) => `<label class="switch"><input type="checkbox" ${on ? 'checked' : ''} onchange="${fn}"><span></span></label>`;

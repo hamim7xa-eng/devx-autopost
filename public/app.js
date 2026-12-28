@@ -7,7 +7,7 @@ function applyTheme(t) {
   const theme = t === 'dark' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', theme);
   try { localStorage.setItem('dxs_theme', theme); } catch (e) {}
-  document.querySelectorAll('.theme-btn').forEach(b => b.textContent = theme === 'dark' ? '☀️' : '🌙');
+  document.querySelectorAll('.theme-btn').forEach(b => b.textContent = theme === 'dark' ? '☀️' : '🌙'); document.querySelectorAll('.theme-mode-btn').forEach(b => { b.innerHTML = theme === 'dark' ? '☀️ Light mode' : '🌙 Dark mode'; b.setAttribute('aria-pressed', theme === 'dark'); }); if (ME && ME.prefs) ME.prefs.theme = theme;
 }
 applyTheme((ME && ME.prefs && ME.prefs.theme) || (() => { try { return localStorage.getItem('dxs_theme'); } catch (e) { return 'light'; } })());
 window.toggleTheme = async () => {
@@ -17,12 +17,24 @@ window.toggleTheme = async () => {
 };
 const dispVer = () => CFG.displayVersion || CFG.version || '1.5.1';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const apiCache = new Map(), apiInflight = new Map();
 async function api(path, body) {
+  if (!body) {
+    const hit = apiCache.get(path);
+    if (hit && Date.now() - hit.at < 15000) return hit.data;
+    if (apiInflight.has(path)) return apiInflight.get(path);
+    const pr = apiRaw(path).then(data => { apiCache.set(path, { at: Date.now(), data }); apiInflight.delete(path); return data; }, e => { apiInflight.delete(path); throw e; });
+    apiInflight.set(path, pr); return pr;
+  }
+  apiCache.clear();
+  return apiRaw(path, body);
+}
+async function apiRaw(path, body) {
   // v1.5.8: hard timeout so a stuck request can never hang navigation;
   // safe GETs retry once.
   const attempt = async () => {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 12000);
+    const timer = setTimeout(() => ctl.abort(), 8000);
     try {
       const r = await fetch(path, { signal: ctl.signal,
         ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
@@ -125,21 +137,20 @@ function shell(page, title, inner) {
       <div class="muted" style="padding:0 8px">by ${esc(brandName())} · v${esc(dispVer())}</div>
       ${CFG.channelUrl ? `<div style="padding:6px 8px"><a href="${esc(CFG.channelUrl)}" target="_blank" rel="noopener">📣 ${esc(CFG.channelName || 'Official Channel')}</a></div>` : ''}
       <nav>${NAV.map(([k,l]) => `<a href="#/${k}" class="${page===k?'on':''}">${l}</a>`).join('')}
-      <a href="/">🌐 Main Site</a><a href="#" id="logout">🚪 Log out</a></nav>
+      <a href="/">🌐 Main Site</a></nav>
     </aside>
     <div class="content">
       <div class="appbar">
-        <button class="appbar-menu menu-btn" onclick="toggleSide()" aria-label="Menu">☰</button>
+        <button class="appbar-menu menu-btn" onclick="toggleSide()" aria-label="Menu"><span class="burger-lines"><i></i><i></i><i></i></span></button>
         <a class="appbar-brand" href="#/dashboard"><span class="appbar-logo">${CFG.logoUrl ? `<img src="${esc(CFG.logoUrl)}" alt="">` : '<i>DX</i>'}</span><span class="brand-txt">DevX AutoPost</span></a>
-        <a class="appbar-profile" href="#/settings">
-          <span class="appbar-ava">${esc((ME.name || '?')[0].toUpperCase())}</span>
-          <span class="appbar-ptxt"><b>${esc(ME.name)}</b><span>${esc(ME.email)}</span></span>
-        </a>
         ${page === 'plans' ? '' : `<a class="upsell upsell-inbar" href="#/plans"><span class="upsell-ava">🐯</span><span class="upsell-txt"><b>More accounts, no ads</b><span>Basic gives 10 accounts on each platform</span></span><span class="see-plans">See plans →</span></a>`}
         <a class="icon-btn" href="#/notifications" title="Notifications">🔔</a>
         <button type="button" class="icon-btn theme-btn" title="Dark / light mode" onclick="toggleTheme()">${document.documentElement.getAttribute('data-theme') === 'dark' ? '☀️' : '🌙'}</button>
         <a class="icon-btn" href="#/settings" title="Settings">⚙️</a>
-        <button type="button" class="icon-btn" id="logoutTop" title="Log out">🚪</button>
+        <a class="appbar-profile" href="#/settings">
+          <span class="appbar-ava">${esc((ME.name || '?')[0].toUpperCase())}</span>
+          <span class="appbar-ptxt"><b>${esc(ME.name)}</b><span>${esc(ME.email)}</span></span>
+        </a>
       </div>
       <main class="main-col">
       <div class="topbar"><h1>${esc(title)}</h1></div>
@@ -149,9 +160,8 @@ function shell(page, title, inner) {
       ${CFG.buyUrl ? ` · <a href="${esc(CFG.buyUrl)}" target="_blank" rel="noopener">Buy / Upgrade</a>` : ''}</p>
       </main>
     </div>${railHtml()}</div>`;
-  const doLogout = async e => { e.preventDefault(); await api('/api/auth/logout', {}); ME = null; location.hash = '#/login'; route(); };
-  document.getElementById('logout').onclick = doLogout;
-  const lt = document.getElementById('logoutTop'); if (lt) lt.onclick = doLogout;
+  const sideEl = document.getElementById('side');
+  if (sideEl) sideEl.addEventListener('click', e => { if (e.target === sideEl || e.target.tagName === 'NAV') closeSide(false); });
   document.querySelectorAll('#side nav a').forEach(a => a.addEventListener('click', () => {
     const side = document.getElementById('side'), ov = document.getElementById('side-overlay');
     if (side) side.classList.remove('open'); if (ov) ov.classList.remove('on'); sidePushed = false;
@@ -629,8 +639,8 @@ function pageSettings() {
       <label>New password</label><input name="newPassword" type="password" required minlength="6">
       <button>Change password</button></form></div>
     <div class="card"><h2>🎨 Appearance</h2>
-      <div class="tgl-row"><div class="grow"><b>Dark mode</b><span>Saved to your account — main site and app both follow it.</span></div>
-      <label class="switch"><input type="checkbox" id="themeTgl" ${ME.prefs && ME.prefs.theme === 'dark' ? 'checked' : ''}><i></i></label></div></div>
+      <div class="tgl-row"><div class="grow"><b>Appearance mode</b><span>Saved to your account — main site and app both follow it.</span></div>
+      <button type="button" class="theme-mode-btn" id="themeModeBtn" onclick="toggleTheme()">${document.documentElement.getAttribute('data-theme') === 'dark' ? '☀️ Light mode' : '🌙 Dark mode'}</button></div></div>
     <div class="card"><h2>🔔 Notification settings</h2>
       <p class="muted" id="pushState">Checking push permission…</p>
       <button type="button" id="pushOn" style="margin:8px 0 4px">Turn on notifications</button>
@@ -643,15 +653,15 @@ function pageSettings() {
         .map(([k,t,d]) => `<div class="tgl-row"><div class="grow"><b>${t}</b><span>${d}</span></div>
         <label class="switch"><input type="checkbox" class="notif-tgl" data-k="${k}" ${!ME.prefs || !ME.prefs.notif || ME.prefs.notif[k] !== false ? 'checked' : ''}><i></i></label></div>`).join('')}
     </div>
-    <div class="card"><h2 style="color:var(--red)">Danger zone</h2><form id="f3">
+    <div class="card"><h2>Account</h2><button type="button" class="ghost logout-settings" id="logoutSettings">🚪 Log out</button></div>
+    <div class="card danger-card"><h2 style="color:var(--red)">Danger zone</h2><form id="f3">
       <label>Password</label><input name="password" type="password" required>
       <label>Type DELETE to confirm</label><input name="confirm" required>
-      <button class="danger">Delete my account</button></form></div>`);
+      <button class="danger delete-account-btn">🗑️ Delete my account</button></form></div>`);
   form('f1', async d => { const j = await api('/api/settings', d); ME = j.user; msg('Saved.', true); });
   form('f2', async d => { await api('/api/settings', d); msg('Password changed.', true); });
   form('f3', async d => { await api('/api/settings/delete', d); ME = null; location.hash = '#/login'; route(); });
-  document.getElementById('themeTgl').onchange = e => { applyTheme(e.target.checked ? 'dark' : 'light');
-    api('/api/settings', { theme: e.target.checked ? 'dark' : 'light' }).then(j => ME = j.user).catch(() => {}); };
+  document.getElementById('logoutSettings').onclick = async () => { await api('/api/auth/logout', {}); ME = null; location.hash = '#/login'; route(); };
   document.querySelectorAll('.notif-tgl').forEach(t => t.onchange = async () => {
     const notif = {}; document.querySelectorAll('.notif-tgl').forEach(x => notif[x.dataset.k] = x.checked);
     try { const j = await api('/api/settings', { notif }); ME = j.user; msg('Notification settings saved.', true); }
@@ -764,14 +774,57 @@ function pageEditor() {
       <div><label>Background</label><input name="bg" type="color" value="#0b1220"></div></div>
       <label>Brand / watermark text</label><input name="brandText" value="Dev X Sabbir">
       <button>Render MP4</button>
-      <p class="muted">Renders on the server with ffmpeg. Add voice/music after download, or use the Voice Maker script.</p></form>
+      <p class="muted">Renders right in your browser — no server needed. Keep this tab open while it records.</p></form>
       <div id="out"></div></div>`);
   form('f', async d => {
-    const j = await api('/api/render', { ...d, bg: '0x' + d.bg.slice(1), tool: 'editor', toolName: 'Video Editor' });
-    document.getElementById('out').innerHTML = `<div class="okmsg">${esc(j.job.note)}</div>
-      <video src="${esc(j.render.url)}" controls style="max-width:320px;width:100%"></video><br>
-      <a href="${esc(j.render.url)}" download><button class="small">Download MP4</button></a>`;
+    const out = document.getElementById('out');
+    out.innerHTML = '<p class="muted">🎬 Rendering in your browser…</p>';
+    try {
+      const blob = await renderInBrowser(d, pct => { out.innerHTML = `<p class="muted">🎬 Rendering… ${pct}%</p>`; });
+      const url = URL.createObjectURL(blob);
+      const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+      out.innerHTML = `<div class="okmsg">✅ Video ready (${ext.toUpperCase()}, ${(blob.size/1024).toFixed(0)} KB)</div>
+        <video src="${url}" controls playsinline style="max-width:320px;width:100%;border-radius:14px"></video><br>
+        <a href="${url}" download="devx-reel.${ext}"><button class="small" type="button">⬇️ Download ${ext.toUpperCase()}</button></a>`;
+    } catch (e) { out.innerHTML = `<div class="err">Render could not finish in this browser: ${esc(e.message)}. Try Chrome/Edge, or shorter seconds.</div>`; }
   });
+}
+async function renderInBrowser(d, onPct) {
+  const dims = { '9:16': [720, 1280], '16:9': [1280, 720], '1:1': [900, 900] }[d.ratio] || [720, 1280];
+  const secs = Math.min(60, Math.max(3, +d.seconds || 15));
+  const cv = document.createElement('canvas'); cv.width = dims[0]; cv.height = dims[1];
+  const ctx = cv.getContext('2d');
+  const stream = cv.captureStream(30);
+  const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
+  if (!mime) throw new Error('MediaRecorder not supported');
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4000000 });
+  const chunks = []; rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  const done = new Promise(r => rec.onstop = r);
+  const wrap = (text, maxW, font) => { ctx.font = font; const words = String(text || '').split(/\s+/); const lines = []; let line = '';
+    for (const w of words) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { lines.push(line); line = w; } else line = t; }
+    if (line) lines.push(line); return lines.slice(0, 8); };
+  const draw = t => {
+    const [w, h] = dims; ctx.fillStyle = d.bg || '#0b1220'; ctx.fillRect(0, 0, w, h);
+    const g = ctx.createLinearGradient(0, 0, w, h); g.addColorStop(0, 'rgba(16,185,129,.35)'); g.addColorStop(1, 'rgba(245,158,11,.35)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    const pulse = 1 + Math.sin(t / 300) * 0.02;
+    ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+    const titleLines = wrap(d.title, w - 90, `900 ${Math.round(w * 0.075 * pulse)}px system-ui`);
+    ctx.font = `900 ${Math.round(w * 0.075 * pulse)}px system-ui`;
+    titleLines.forEach((l, i) => ctx.fillText(l, w / 2, h * 0.34 + i * w * 0.09));
+    const bodyLines = wrap(d.body, w - 110, `600 ${Math.round(w * 0.042)}px system-ui`);
+    ctx.font = `600 ${Math.round(w * 0.042)}px system-ui`; ctx.fillStyle = 'rgba(255,255,255,.92)';
+    bodyLines.forEach((l, i) => ctx.fillText(l, w / 2, h * 0.34 + titleLines.length * w * 0.09 + 50 + i * w * 0.055));
+    ctx.font = `800 ${Math.round(w * 0.036)}px system-ui`; ctx.fillStyle = '#fcd34d';
+    ctx.fillText(d.brandText || 'Dev X Sabbir', w / 2, h - 46);
+    ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fillRect(40, h - 24, w - 80, 6);
+    ctx.fillStyle = '#10b981'; ctx.fillRect(40, h - 24, (w - 80) * Math.min(1, t / (secs * 1000)), 6);
+  };
+  draw(0); rec.start(250);
+  const t0 = performance.now();
+  await new Promise(resolve => { const tick = () => { const t = performance.now() - t0; draw(t); onPct(Math.min(100, Math.round(t / (secs * 1000) * 100))); if (t < secs * 1000) requestAnimationFrame(tick); else resolve(); }; tick(); });
+  rec.stop(); await done;
+  return new Blob(chunks, { type: mime.split(';')[0] });
 }
 function pageKeywords() {
   shell('keywords', 'Keyword Research', `<div class="card"><form id="f" class="row">
@@ -816,12 +869,18 @@ let routeSeq = 0;
 async function route() {
   const seq = ++routeSeq;
   const hash = location.hash || '#/dashboard';
-  const page = hash.replace('#/', '').split('?')[0];
-  if (!PLANS) { try { const j = await api('/api/plans'); PLANS = j; PLATFORMS = j.platforms; CFG = j; }
-    catch (e) { app.innerHTML = '<div class="auth-wrap"><div class="auth-box"><div class="logo">DevX <span>AutoPost</span></div>' +
+  const page = hash.replace('#/', '').split('?')[0].split('/')[0]; // v1.5.14: #/tool/<slug> must parse as 'tool'
+  if (!PLANS || !ME) {
+    const [pj, mj] = await Promise.allSettled([PLANS ? Promise.resolve(PLANS) : api('/api/plans'), ME ? Promise.resolve({ user: ME }) : api('/api/me')]);
+    if (pj.status === 'fulfilled') { PLANS = pj.value; PLATFORMS = pj.value.platforms; CFG = pj.value; }
+    if (mj.status === 'fulfilled') ME = mj.value.user;
+    if (!PLANS) { const e = pj.reason || new Error('offline'); app.innerHTML = '<div class="auth-wrap"><div class="auth-box"><div class="logo">DevX <span>AutoPost</span></div>' +
       '<div class="err">Connection hiccup — please refresh in a moment. (' + esc(e.message) + ')</div>' +
       '<div class="card"><p class="muted">Blog → Reel → Facebook traffic, auto posting, 30+ AI tools. By Dev X Sabbir.</p></div></div></div>'; return; } }
-  if (!ME) { try { ME = (await api('/api/me')).user; } catch { ME = null; } }
+  if (ME && ME.prefs && ME.prefs.theme) applyTheme(ME.prefs.theme);
+  // v1.5.12: logged-in user opening #/signup or #/login (Start free) hung on
+  // the boot loading screen — shell() guard blocked the dashboard render.
+  if (ME && ['login','signup','forgot','reset'].includes(page)) { location.hash = '#/dashboard'; return route(); }
   if (!ME) {
     if (!['login','signup','forgot','reset','dashboard',''].includes(page)) sessionStorage.setItem('dxs_next', location.hash);
     if (page === 'forgot') return forgotPage();

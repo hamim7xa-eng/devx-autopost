@@ -16,7 +16,7 @@ const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL ? '/tmp/devx-autopost-data' : path.join(ROOT, 'data'));
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const RENDER_DIR = path.join(DATA_DIR, 'renders');
-const VERSION = '1.5.10';
+const VERSION = '1.5.14';
 const BRAND = 'Dev X Sabbir';
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -24,7 +24,7 @@ fs.mkdirSync(RENDER_DIR, { recursive: true });
 
 // ---------- encryption (AES-256-GCM) for tokens / API keys ----------
 function loadKey() {
-  // v1.5.10 ROOT FIX: on Vercel DATA_DIR is ephemeral /tmp, so a random
+  // v1.5.14 ROOT FIX: on Vercel DATA_DIR is ephemeral /tmp, so a random
   // .local-key differed per serverless instance — tokens encrypted on one
   // instance failed decrypt on another ("token missing", blank mask) for
   // EVERY platform. Derive a stable key from an existing stable env secret.
@@ -100,7 +100,7 @@ function loadDb() {
 // ---------- Supabase persistence (optional, env-driven) ----------
 const SUPA_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPA_KEY = process.env.SUPABASE_SERVICE_KEY || '';
-let supaChain = Promise.resolve(); let supaDirty = 0; let supaQueued = null; let supaRunning = false;
+let supaChain = Promise.resolve(); let supaDirty = 0; let supaQueued = null; let supaRunning = false; let supaUpdatedAt = ''; let supaLoadedAt = 0;
 async function supaFetch(method, body) {
   const r = await fetch(SUPA_URL + '/rest/v1/devx_state?on_conflict=id', { method,
     headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY, 'Content-Type': 'application/json',
@@ -123,7 +123,8 @@ function supaSave() {
     supaChain = (async () => {
       while (supaQueued) {
         const snapshot = supaQueued; supaQueued = null;
-        try { await supaFetch('POST', { id: 'main', state: snapshot, updated_at: new Date().toISOString() }); }
+        const ts = new Date().toISOString();
+        try { await supaFetch('POST', { id: 'main', state: snapshot, updated_at: ts }); supaUpdatedAt = ts; supaLoadedAt = Date.now(); }
         catch (e) { console.error('supabase save', e.message); }
       }
       supaRunning = false;
@@ -133,19 +134,24 @@ function supaSave() {
 }
 function flushSupa() { return supaChain.catch(() => {}); }
 let supaReady = Promise.resolve();
-async function supaLoad() {
+async function supaLoad(force) {
   if (!SUPA_URL || !SUPA_KEY) return;
+  if (!force && supaLoadedAt && Date.now() - supaLoadedAt < 2000) return;
   try {
-    const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main&select=state', {
-      headers: { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY },
-      signal: AbortSignal.timeout(8000) });
+    const h = { apikey: SUPA_KEY, Authorization: 'Bearer ' + SUPA_KEY };
+    const meta = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main&select=updated_at', { headers: h, signal: AbortSignal.timeout(5000) });
+    if (!meta.ok) throw new Error('supabase ' + meta.status);
+    const mrows = await meta.json();
+    const ts = mrows && mrows[0] && mrows[0].updated_at;
+    if (ts && ts === supaUpdatedAt) { supaLoadedAt = Date.now(); return; }
+    const r = await fetch(SUPA_URL + '/rest/v1/devx_state?id=eq.main&select=state,updated_at', { headers: h, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error('supabase ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 200));
     const rows = await r.json();
-    if (rows && rows[0] && rows[0].state) { db = rows[0].state; loadDb(); console.log('supabase state loaded'); }
+    if (rows && rows[0] && rows[0].state) { db = rows[0].state; loadDb(); supaUpdatedAt = rows[0].updated_at || ts || ''; supaLoadedAt = Date.now(); }
     else supaSave();
   } catch (e) { console.error('supabase load', e.message); }
 }
-function saveDb() { try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); } catch {} return supaSave(); }
+function saveDb() { if (!process.env.VERCEL) { try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } catch {} } return supaSave(); }
 loadDb();
 supaReady = supaLoad();
 // v1.5.9: whole-state store + many serverless instances = a stale instance
@@ -153,9 +159,9 @@ supaReady = supaLoad();
 // like hangs/repeat logins). Every API request reloads fresh state under a
 // per-instance lock before handling; scheduler does the same.
 let stateLock = Promise.resolve();
-function withFreshState(fn) {
+function withFreshState(fn, readOnly) {
   const run = stateLock.catch(() => {}).then(async () => {
-    await flushSupa(); await supaLoad(); return fn();
+    await flushSupa(); await supaLoad(!readOnly); return fn();
   });
   stateLock = run.catch(() => {});
   return run;
@@ -370,8 +376,12 @@ async function pushToUser(userId, payload) {
 // ---------- helpers ----------
 function send(res, code, obj) {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-  res.end(body);
+  const cc = res.getHeader && res.getHeader('Cache-Control');
+  const headers = { 'Content-Type': 'application/json', 'Cache-Control': cc || 'no-store', Vary: 'Accept-Encoding' };
+  if (body.length > 1024 && /gzip/.test(res.reqHeadersAcceptEncoding || '')) {
+    headers['Content-Encoding'] = 'gzip'; res.writeHead(code, headers); return res.end(zlib.gzipSync(body));
+  }
+  res.writeHead(code, headers); res.end(body);
 }
 function readBody(req, limit) {
   return new Promise(resolve => {
@@ -511,6 +521,12 @@ async function postToFacebook(account, post) {
     commentNote = cr.ok && cj.id ? ' First comment posted (pin it in Facebook if needed).' : ' First comment failed: ' + ((cj.error || {}).message || cr.status);
   }
   return 'Facebook post ' + j.id + '.' + commentNote;
+}
+async function sendTelegram(token, chat, text) {
+  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: chat, text }), signal: AbortSignal.timeout(15000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) throw new Error((j.description || ('HTTP ' + r.status)));
+  return j.result;
 }
 async function postToTelegram(account, post) {
   const token = decrypt(account.encToken);

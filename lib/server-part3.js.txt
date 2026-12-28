@@ -59,7 +59,12 @@
     a.label = lbl; a.meta = cleanMeta; a.encToken = encrypt(token); a.updatedAt = now();
     if (decrypt(a.encToken) !== token) return send(res, 500, { error: 'Token encryption check failed — not saved' });
     notify(user.id, 'Account connected', platform + ' account "' + a.label + '" added.');
-    saveDb(); return send(res, 200, { account: { id: a.id, platform, label: a.label } });
+    let connectNote = '';
+    if (platform === 'telegram') {
+      try { await sendTelegram(token, cleanMeta.channel, '✅ DevX AutoPost connected!\n\nYour Telegram channel ' + cleanMeta.channel + ' is now connected to DevX AutoPost. Auto posts will arrive here.'); connectNote = 'Connected — confirmation message sent to your Telegram channel.'; }
+      catch (e) { connectNote = 'Connected, but confirmation message could not be sent: ' + e.message; }
+    }
+    saveDb(); return send(res, 200, { account: { id: a.id, platform, label: a.label }, note: connectNote });
   }
   if (p.startsWith('/api/accounts/') && method === 'POST' && p.endsWith('/delete')) {
     const id = p.split('/')[3];
@@ -529,10 +534,11 @@ const server = http.createServer(async (req, res) => {
       .then(() => origEnd(...args), () => origEnd(...args));
     return res;
   };
-  await supaReady;
   const url = new URL(req.url, 'http://localhost');
+  res.reqHeadersAcceptEncoding = req.headers['accept-encoding'] || '';
   try {
-    if (url.pathname.startsWith('/api/')) return await withFreshState(() => api(req, res, url));
+    if (url.pathname === '/api/health') return send(res, 200, { ok: true, app: 'DevX AutoPost', brand: BRAND, version: VERSION });
+    if (url.pathname.startsWith('/api/')) { await supaReady; return await withFreshState(() => api(req, res, url), req.method === 'GET'); }
     if (url.pathname.startsWith('/renders/')) {
       const f = path.join(RENDER_DIR, path.basename(url.pathname));
       if (!fs.existsSync(f)) { res.writeHead(404); return res.end('Not found'); }
@@ -548,8 +554,15 @@ const server = http.createServer(async (req, res) => {
       const idx = path.join(ROOT, 'public', url.pathname.startsWith('/app') ? 'app.html' : 'site.html');
       res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end(fs.readFileSync(idx));
     }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream' });
-    res.end(fs.readFileSync(full));
+    const ext = path.extname(full); const data = fs.readFileSync(full);
+    const etag = '"' + data.length + '-' + Math.floor(fs.statSync(full).mtimeMs) + '"';
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, { ETag: etag }); return res.end(); }
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', ETag: etag, Vary: 'Accept-Encoding',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300, stale-while-revalidate=86400' };
+    if (['.js','.css','.html','.svg','.webmanifest'].includes(ext) && /gzip/.test(req.headers['accept-encoding'] || '')) {
+      headers['Content-Encoding'] = 'gzip'; res.writeHead(200, headers); return res.end(zlib.gzipSync(data));
+    }
+    res.writeHead(200, headers); res.end(data);
   } catch (e) {
     console.error(e);
     if (!res.headersSent) send(res, 500, { error: 'Server error' });
