@@ -16,7 +16,7 @@ const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL ? '/tmp/devx-autopost-data' : path.join(ROOT, 'data'));
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const RENDER_DIR = path.join(DATA_DIR, 'renders');
-const VERSION = '1.5.14';
+const VERSION = '1.5.15';
 const BRAND = 'Dev X Sabbir';
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -74,7 +74,8 @@ let db;
 function loadDb() {
   if (!db && fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { db = null; } }
   if (!db) db = { users: [], sessions: {}, accounts: [], geminiKeys: [], sources: [], automations: [], posts: [], notifications: [], usedArticles: [], settings: {} };
-  for (const k of ['users','accounts','geminiKeys','sources','automations','posts','notifications','usedArticles','branding','toolJobs','community','broadcasts','logs','passwordResets']) db[k] = db[k] || [];
+  for (const k of ['users','accounts','geminiKeys','sources','automations','posts','notifications','usedArticles','branding','toolJobs','community','broadcasts','logs','passwordResets','aliexpressKeys']) db[k] = db[k] || [];
+  db.oauthPending = db.oauthPending || {};
   db.sessions = db.sessions || {}; db.adminSessions = db.adminSessions || {}; db.adminAuth = db.adminAuth || {}; db.oauthStates = db.oauthStates || {};
   db.settings = Object.assign({ announcement: '', brandName: BRAND, logoUrl: '', channelName: '', channelUrl: '', supportUrl: '', buyUrl: '',
     maintenance: false, maintenanceMessage: 'Site is under maintenance. Please come back soon.', registration: true,
@@ -174,7 +175,7 @@ function publicConfig() { const st = db.settings; return { brandName: st.brandNa
   supportUrl: st.supportUrl || '', buyUrl: st.buyUrl || '', announcement: st.announcement || '', maintenance: !!st.maintenance,
   maintenanceMessage: st.maintenanceMessage || '', registration: st.registration !== false, version: VERSION,
   displayVersion: (st.update && st.update.displayVersion) || VERSION, update: st.update || {},
-  googleConfigured: googleCreds().configured,
+  googleConfigured: googleCreds().configured, oauth: oauthStatus(),
   youtube: youtubeView(), pushPublicKey: (st.push && st.push.publicKey) || '' }; }
 function youtubeView() {
   const yt = db.settings.youtube || {};
@@ -220,6 +221,36 @@ function googleCreds() {
   const clientId = String(process.env.GOOGLE_CLIENT_ID || g.clientId || '').trim();
   const secret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim() || (g.encClientSecret ? decrypt(g.encClientSecret) : '');
   return { clientId, secret, configured: !!(clientId && secret) };
+}
+// ---------- platform OAuth (v1.5.15) ----------
+function oauthCreds(platform) {
+  const env = process.env;
+  if (platform === 'facebook') return { id: env.FB_APP_ID || '3821019408062578', secret: env.FB_APP_SECRET || '' };
+  if (platform === 'instagram') return { id: env.IG_APP_ID || env.FB_APP_ID || '3821019408062578', secret: env.IG_APP_SECRET || env.FB_APP_SECRET || '' };
+  if (platform === 'pinterest') return { id: env.PINTEREST_CLIENT_ID || '', secret: env.PINTEREST_CLIENT_SECRET || '' };
+  if (platform === 'youtube') { const g = googleCreds(); return { id: g.clientId, secret: g.secret }; }
+  if (platform === 'tiktok') return { id: env.TIKTOK_CLIENT_KEY || '', secret: env.TIKTOK_CLIENT_SECRET || '' };
+  return { id: '', secret: '' };
+}
+const OAUTH_PLATFORMS = ['facebook','instagram','pinterest','youtube','tiktok'];
+function oauthStatus() {
+  const out = {};
+  for (const pl of OAUTH_PLATFORMS) { const c = oauthCreds(pl); out[pl] = { configured: !!(c.id && c.secret), appIdSet: !!c.id }; }
+  return out;
+}
+function upsertAccount(user, platform, label, token, meta) {
+  const lbl = String(label || platform).trim();
+  let a = db.accounts.find(x => x.userId === user.id && x.platform === platform &&
+    (x.label === lbl || (meta.pageId && (x.meta || {}).pageId === meta.pageId) || (meta.channel && (x.meta || {}).channel === meta.channel)));
+  if (!a) {
+    const count = db.accounts.filter(x => x.userId === user.id && x.platform === platform).length;
+    if (count >= planOf(user).accountsPerPlatform) throw new Error('Plan limit: ' + planOf(user).accountsPerPlatform + ' ' + platform + ' accounts. Upgrade for more.');
+    a = { id: uid(), userId: user.id, platform, createdAt: now() }; db.accounts.push(a);
+  }
+  a.label = lbl; a.meta = meta; a.encToken = encrypt(token); a.updatedAt = now();
+  if (decrypt(a.encToken) !== token) throw new Error('Token encryption check failed');
+  notify(user.id, 'Account connected', platform + ' account "' + lbl + '" connected via OAuth.');
+  return a;
 }
 function siteBase(req) {
   const configured = String(process.env.SITE_URL || db.settings.siteUrl || '').replace(/\/$/, '');
@@ -508,14 +539,18 @@ async function postToFacebook(account, post) {
   const pageId = account.meta.pageId;
   if (!token) throw new Error('Facebook token cannot be decrypted — reconnect the account in Accounts');
   if (!pageId) throw new Error('Facebook Page ID missing — reconnect with Page ID');
-  const params = new URLSearchParams({ message: post.text, access_token: token });
+  // Blog link in BOTH caption and first comment (Sabbir order 2026-12-28)
+  let caption = post.text || '';
+  if (post.link && !caption.includes(post.link)) caption = caption.trim() + '\n\nRead full story: ' + post.link;
+  const params = new URLSearchParams({ message: caption, access_token: token });
   if (post.link) params.set('link', post.link);
   const r = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`, { method: 'POST', body: params, signal: AbortSignal.timeout(30000) });
   const j = await r.json();
   if (!r.ok || !j.id) throw new Error('Facebook: ' + ((j.error || {}).message || ('HTTP ' + r.status)));
   let commentNote = '';
-  if (post.firstComment) {
-    const cp = new URLSearchParams({ message: post.firstComment, access_token: token });
+  const firstComment = post.firstComment || (post.link ? 'Read full story: ' + post.link : '');
+  if (firstComment) {
+    const cp = new URLSearchParams({ message: firstComment, access_token: token });
     const cr = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(j.id)}/comments`, { method: 'POST', body: cp, signal: AbortSignal.timeout(30000) });
     const cj = await cr.json();
     commentNote = cr.ok && cj.id ? ' First comment posted (pin it in Facebook if needed).' : ' First comment failed: ' + ((cj.error || {}).message || cr.status);

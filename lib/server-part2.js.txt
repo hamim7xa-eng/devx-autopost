@@ -1,7 +1,7 @@
   'video-translator': { name: 'Video Translator', phase: 3, fields: [F.link, { name: 'to', label: 'Translate to', type: 'text', value: 'Bangla' }, { name: 'text', label: 'Transcript / subtitles (paste if you have it)', type: 'textarea' }, F.extra],
     prompt: f => `Translate/dub plan for video ${f.link} into ${f.to}. ${f.text ? 'Translate this transcript line by line keeping timestamps:\n' + f.text : 'No transcript given: give steps to extract subtitles first, then dubbing script format.'} ${f.extra || ''}` },
-  'bilibili': { name: 'Bilibili Repost Planner', phase: 3, fields: [F.link, F.language, F.extra],
-    prompt: f => `Plan a translated repost of this Bilibili video: ${f.link}. Language: ${f.language}. Output: title, description, subtitle plan, credit line for original creator. Only repost with rights/permission. ${f.extra || ''}` },
+  'bilibili': { name: 'Bilibili Upload Helper', phase: 3, fields: [{ name: 'topic', label: 'Video idea / topic', type: 'text', required: true }, F.language, { name: 'category', label: 'Category', type: 'select', options: ['Animation','Animals','Funny','Story','Gaming','Education','Music'] }, F.extra],
+    prompt: f => `Make a ready-to-upload Bilibili post package in ${f.language}. Video idea: ${f.topic}. Category: ${f.category || 'Animals'}. Output: TITLE (Chinese + ${f.language}), DESCRIPTION, TAGS (10), cover text idea, pinned comment text. Note at end: Bilibili has no posting API for apps - upload manually at member.bilibili.com. ${f.extra || ''}` },
   'emulator': { name: 'Emulator Free', phase: 3, fields: [{ name: 'game', label: 'Game / app name', type: 'text', required: true }, { name: 'seconds', label: 'Duration seconds', type: 'select', options: ['15','30','60'] }, F.language, F.extra],
     prompt: f => `Write a ${f.seconds}s gameplay/emulator short plan in ${f.language} for ${f.game}: hook, recording shots, caption text, title, hashtags. ${f.extra || ''}` },
   'threads-grow': { name: 'Threads Grow', phase: 3, fields: [F.topics, F.language, F.style, F.count, F.extra],
@@ -135,11 +135,12 @@ function localToolOutput(toolId, f) {
         'Step 3: Record the translated lines over the muted video, or use Voice Maker SSML in a TTS tool.',
         'Add a Gemini key and the translation itself becomes automatic.'); break; }
     case 'bilibili':
-      L.push(`REPOST PLAN: ${f.link || '(paste Bilibili link)'}`,
-        `New title (${f.language || 'English'}): ${topic} — ${bn ? 'অবিশ্বাস্য ভিডিও!' : 'amazing video!'}`,
-        `Description: ${bn ? 'মূল ভিডিওর কৃতিত্ব মূল নির্মাতার।' : 'Full credit to the original creator.'} Original: ${f.link || ''}`,
-        'Subtitle plan: download captions if available, translate line by line, burn in with CapCut auto-captions.',
-        'IMPORTANT: only repost with the creator\'s permission / a licence. Credit alone is not permission.'); break;
+      L.push(`BILIBILI UPLOAD PACKAGE: ${cap(topic)}`,
+        `Title: ${cap(topic)} — ${bn ? 'অবিশ্বাস্য গল্প!' : 'amazing story!'}`,
+        `Description: ${bn ? 'প্রতিদিন নতুন গল্প। ভালো লাগলে follow করো।' : 'New story every day. Follow for more.'}`,
+        `Tags: ${tags(topic).replace(/#/g, ', ')}, bilibili, story, viral`,
+        `Category: ${f.category || 'Animals'} · Cover text: ${cap(topic)}`,
+        'Upload manually at member.bilibili.com — Bilibili has no posting API for apps. Add a Gemini key for Chinese title/description.'); break;
     case 'emulator':
       L.push(`GAMEPLAY SHORT: ${cap(f.game || topic)} (${f.seconds || 30}s)`,
         `Hook (0-2s): "${bn ? 'এই মুভটা দেখো!' : 'Watch this move!'}"`,
@@ -260,6 +261,20 @@ async function keywordIdeas(seed) {
   const out = (j[1] || []).map(k => ({ keyword: k, note: 'Live Google suggestion.' }));
   if (out.length) kwCache[seed] = out;
   return out;
+}
+async function keywordEstimate(user, seed, ideas) {
+  // Gemini-estimated volume/difficulty/intent (AlphaPost-style, labeled estimate, no CPC)
+  const list = ideas.map(i => i.keyword);
+  const prompt = 'Estimate keyword metrics. Reply ONLY JSON array, no markdown. Each item: {"keyword":"...","searchesPerMonth":number,"difficulty":"Low|Medium|High","intent":"Informational|Transactional|Navigational|Entertainment","trend":"Rising|Stable|Falling"}. These are AI estimates for comparison, not exact Google data. Keywords: ' + JSON.stringify(list);
+  const txt = await geminiGenerate(user, prompt);
+  if (!txt) return null;
+  try {
+    const m = txt.match(/\[[\s\S]*\]/); if (!m) return null;
+    const arr = JSON.parse(m[0]);
+    const byKw = {}; arr.forEach(x => { if (x && x.keyword) byKw[String(x.keyword).toLowerCase()] = x; });
+    return ideas.map(i => { const e = byKw[i.keyword.toLowerCase()] || {};
+      return { ...i, searchesPerMonth: Number(e.searchesPerMonth) || null, difficulty: e.difficulty || '', intent: e.intent || '', trend: e.trend || '', estimate: true }; });
+  } catch { return null; }
 }
 async function aeoCheck(url) {
   if (!/^https?:\/\//.test(url)) throw new Error('Enter a full https:// URL');
@@ -425,6 +440,88 @@ async function api(req, res, url) {
       u.lastLogin = now(); saveDb();
       return login(res, u, '/app#/dashboard');
     } catch (e) { return failTo('Google sign-in error: ' + e.message); }
+  }
+  // ----- Platform OAuth connect (v1.5.15) -----
+  const oauthMatch = p.match(/^\/api\/auth\/(facebook|instagram|pinterest|youtube|tiktok)(\/callback)?$/);
+  if (oauthMatch) {
+    const platform = oauthMatch[1], isCb = !!oauthMatch[2];
+    const creds = oauthCreds(platform);
+    const back = msg => { res.writeHead(302, { Location: '/app#/accounts?oauth=' + encodeURIComponent(msg) }); res.end(); };
+    if (!isCb) {
+      if (!user) { res.writeHead(302, { Location: '/app#/login' }); return res.end(); }
+      if (!creds.id || !creds.secret) return back(platform + ' one-click connect is not configured yet (app credentials missing on server) — use the token form below.');
+      const state = crypto.randomBytes(24).toString('hex');
+      db.oauthStates[state] = { expires: Date.now() + 15 * 60 * 1000, userId: user.id, platform };
+      for (const k of Object.keys(db.oauthStates)) if (db.oauthStates[k].expires < Date.now()) delete db.oauthStates[k];
+      saveDb();
+      const redirectUri = siteBase(req) + '/api/auth/' + platform + '/callback';
+      let authUrl = '';
+      if (platform === 'facebook') authUrl = 'https://www.facebook.com/v21.0/dialog/oauth?' + new URLSearchParams({ client_id: creds.id, redirect_uri: redirectUri, state, response_type: 'code', scope: 'pages_show_list,pages_read_engagement,pages_manage_posts,pages_manage_engagement' });
+      else if (platform === 'instagram') authUrl = 'https://www.facebook.com/v21.0/dialog/oauth?' + new URLSearchParams({ client_id: creds.id, redirect_uri: redirectUri, state, response_type: 'code', scope: 'pages_show_list,pages_read_engagement,instagram_basic,instagram_content_publish' });
+      else if (platform === 'pinterest') authUrl = 'https://www.pinterest.com/oauth/?' + new URLSearchParams({ client_id: creds.id, redirect_uri: redirectUri, state, response_type: 'code', scope: 'boards:read,pins:read,pins:write,user_accounts:read' });
+      else if (platform === 'youtube') authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: creds.id, redirect_uri: redirectUri, state, response_type: 'code', scope: 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly', access_type: 'offline', prompt: 'consent' });
+      else if (platform === 'tiktok') authUrl = 'https://www.tiktok.com/v2/auth/authorize/?' + new URLSearchParams({ client_key: creds.id, redirect_uri: redirectUri, state, response_type: 'code', scope: 'user.info.basic,video.upload,video.publish' });
+      res.writeHead(302, { Location: authUrl }); return res.end();
+    }
+    // callback
+    try {
+      const code = url.searchParams.get('code'), state = url.searchParams.get('state');
+      const st = state && db.oauthStates[state];
+      if (!code || !st || st.expires < Date.now() || st.platform !== platform) return back('Connect expired — try again.');
+      delete db.oauthStates[state];
+      const owner = db.users.find(u => u.id === st.userId);
+      if (!owner) return back('Account not found — log in and try again.');
+      const redirectUri = siteBase(req) + '/api/auth/' + platform + '/callback';
+      const jfetch = async (u, opts) => { const r = await fetch(u, { ...opts, signal: AbortSignal.timeout(25000) }); const j = await r.json().catch(() => ({})); return { r, j }; };
+      if (platform === 'facebook' || platform === 'instagram') {
+        const t = await jfetch('https://graph.facebook.com/v21.0/oauth/access_token?' + new URLSearchParams({ client_id: creds.id, client_secret: creds.secret, redirect_uri: redirectUri, code }));
+        if (!t.j.access_token) return back('Facebook connect failed: ' + ((t.j.error || {}).message || 'no token'));
+        let userToken = t.j.access_token;
+        const ll = await jfetch('https://graph.facebook.com/v21.0/oauth/access_token?' + new URLSearchParams({ grant_type: 'fb_exchange_token', client_id: creds.id, client_secret: creds.secret, fb_exchange_token: userToken }));
+        if (ll.j.access_token) userToken = ll.j.access_token; // long-lived; page tokens derived from it do not expire
+        const fields = platform === 'instagram' ? 'id,name,access_token,instagram_business_account{id,username}' : 'id,name,access_token';
+        const pages = await jfetch('https://graph.facebook.com/v21.0/me/accounts?fields=' + fields + '&limit=100&access_token=' + encodeURIComponent(userToken));
+        const list = (pages.j.data || []).filter(pg => pg.access_token && (platform === 'facebook' || (pg.instagram_business_account && pg.instagram_business_account.id)));
+        if (!list.length) return back(platform === 'instagram' ? 'No Instagram business account linked to a Facebook Page was found.' : 'No Facebook Pages found on this account.');
+        db.oauthPending[owner.id] = { platform, expires: Date.now() + 15 * 60 * 1000,
+          pages: list.map(pg => ({ id: platform === 'instagram' ? pg.instagram_business_account.id : pg.id,
+            name: platform === 'instagram' ? ('@' + (pg.instagram_business_account.username || pg.name)) : pg.name,
+            pageName: pg.name, encToken: encrypt(pg.access_token) })) };
+        saveDb();
+        res.writeHead(302, { Location: '/app#/accounts?pick=' + platform }); return res.end();
+      }
+      if (platform === 'pinterest') {
+        const basic = Buffer.from(creds.id + ':' + creds.secret).toString('base64');
+        const t = await jfetch('https://api.pinterest.com/v5/oauth/token', { method: 'POST',
+          headers: { Authorization: 'Basic ' + basic, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri }) });
+        if (!t.j.access_token) return back('Pinterest connect failed: ' + (t.j.message || 'no token'));
+        const me = await jfetch('https://api.pinterest.com/v5/user_account', { headers: { Authorization: 'Bearer ' + t.j.access_token } });
+        upsertAccount(owner, 'pinterest', me.j.username || 'Pinterest', t.j.access_token, { pageId: '', channel: me.j.username || '' });
+        saveDb(); return back('Pinterest connected: ' + (me.j.username || ''));
+      }
+      if (platform === 'youtube') {
+        const t = await jfetch('https://oauth2.googleapis.com/token', { method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code, client_id: creds.id, client_secret: creds.secret, redirect_uri: redirectUri, grant_type: 'authorization_code' }) });
+        if (!t.j.access_token) return back('YouTube connect failed: ' + (t.j.error_description || t.j.error || 'no token'));
+        const ch = await jfetch('https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true', { headers: { Authorization: 'Bearer ' + t.j.access_token } });
+        const item = ((ch.j.items || [])[0]) || {};
+        const stored = t.j.refresh_token ? JSON.stringify({ refresh_token: t.j.refresh_token, access_token: t.j.access_token }) : t.j.access_token;
+        upsertAccount(owner, 'youtube', (item.snippet || {}).title || 'YouTube channel', stored, { pageId: item.id || '', channel: (item.snippet || {}).customUrl || '' });
+        saveDb(); return back('YouTube connected: ' + ((item.snippet || {}).title || ''));
+      }
+      if (platform === 'tiktok') {
+        const t = await jfetch('https://open.tiktokapis.com/v2/oauth/token/', { method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ client_key: creds.id, client_secret: creds.secret, code, grant_type: 'authorization_code', redirect_uri: redirectUri }) });
+        if (!t.j.access_token) return back('TikTok connect failed: ' + (t.j.error_description || t.j.error || 'no token'));
+        const stored = t.j.refresh_token ? JSON.stringify({ refresh_token: t.j.refresh_token, access_token: t.j.access_token, open_id: t.j.open_id || '' }) : t.j.access_token;
+        upsertAccount(owner, 'tiktok', 'TikTok ' + (t.j.open_id || '').slice(0, 8), stored, { pageId: t.j.open_id || '', channel: '' });
+        saveDb(); return back('TikTok connected.');
+      }
+      return back('Unknown platform');
+    } catch (e) { return back('Connect error: ' + e.message); }
   }
   // ----- Forgot password -----
   if (p === '/api/auth/forgot' && method === 'POST') {

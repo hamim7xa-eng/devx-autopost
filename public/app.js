@@ -63,7 +63,10 @@ function pfCard(p, count, i) {
     <span class="pf-logo" style="background:${m[2]};animation-delay:${(i||0)*0.3}s">${m[1]}</span>
     <b>${esc(m[0])}</b>
     <span class="pill ${count ? 'ok' : 'warn'}">${count ? count + ' connected' : 'Not connected'}</span>
-    <button type="button" class="connect-btn" onclick="connectPlatform('${p}')">${count ? 'Connect another' : 'Connect'}</button>
+    ${['facebook','instagram','pinterest','youtube','tiktok'].includes(p)
+      ? `<a href="/api/auth/${p}"><button type="button" class="connect-btn">Connect 1-click</button></a>
+         <button type="button" class="connect-btn" style="opacity:.75" onclick="connectPlatform('${p}')">Use token instead</button>`
+      : `<button type="button" class="connect-btn" onclick="connectPlatform('${p}')">${count ? 'Connect another' : 'Connect'}</button>`}
   </div>`;
 }
 window.connectPlatform = p => {
@@ -481,11 +484,19 @@ const PLATFORM_HELP = {
 };
 async function pageAccounts() {
   const { accounts } = await api('/api/accounts');
+  const pend = await api('/api/oauth/pending').catch(() => ({ pages: [] }));
+  const ali = await api('/api/aliexpress').catch(() => ({ saved: false }));
+  const oq = new URLSearchParams((location.hash.split('?')[1] || ''));
+  const oauthMsg = oq.get('oauth') || '';
   const byPlatform = {};
   accounts.forEach(a => byPlatform[a.platform] = (byPlatform[a.platform] || 0) + 1);
   shell('accounts', 'Accounts', `
+    ${oauthMsg ? `<div class="card"><p><b>${esc(oauthMsg)}</b></p></div>` : ''}
+    ${pend.pages && pend.pages.length ? `<div class="card"><h2>Choose your ${esc(pend.platform || '')} Page</h2>
+      <p class="muted">Login done. Pick which Page to connect:</p>
+      ${pend.pages.map(pg => `<p><button onclick="pickPage('${esc(pg.id)}')">Connect ${esc(pg.name)}</button></p>`).join('')}</div>` : ''}
     <div class="card"><h2>Connect social accounts</h2>
-      <p class="muted">Pick a platform — its logo, name and Connect button are on each card. Connecting opens the secure token form below.</p>
+      <p class="muted">Facebook, Instagram, Pinterest, YouTube and TikTok connect in 1 click (login + pick). Token form below stays as fallback.</p>
       <div class="pf-grid" style="margin-top:12px">${PLATFORMS.map((p, i) => pfCard(p, byPlatform[p] || 0, i)).join('')}</div></div>
     <div class="card" id="connect-form"><h2>Connect account</h2><form id="f">
       <label>Platform</label><select name="platform" id="plat">${PLATFORMS.map(p => `<option value="${p}">${pfMeta(p)[0]}</option>`).join('')}</select>
@@ -495,6 +506,13 @@ async function pageAccounts() {
       <div class="row"><div><label>Facebook Page ID / IG user ID</label><input name="pageId"></div>
       <div><label>Telegram channel</label><input name="channel" placeholder="@yourchannel"></div></div>
       <button>Connect</button></form></div>
+    <div class="card"><h2>AliExpress affiliate keys</h2>
+      <p class="muted">For Pin Affiliate product search. Your own affiliate keys, stored encrypted. ${ali.saved ? 'Saved: App Key ' + esc(ali.appKeyMasked) + ' · Tracking ID ' + esc(ali.trackingId) : 'Not saved yet.'}</p>
+      <form id="ali-f"><label>App Key</label><input name="appKey" required>
+      <label>App Secret</label><input name="appSecret" type="password" required>
+      <label>Tracking ID</label><input name="trackingId" required>
+      <button>Save AliExpress keys</button></form>
+      ${ali.saved ? '<p><button class="small danger" onclick="delAli()">Remove keys</button></p>' : ''}</div>
     <div class="card"><h2>Connected</h2>
       ${accounts.length ? `<table><tr><th>Platform</th><th>Label</th><th>Token</th><th></th></tr>${accounts.map(a => `<tr><td style="text-transform:capitalize">${esc(a.platform)}</td><td>${esc(a.label)}</td><td>${esc(a.tokenMasked)}</td><td><button class="small danger" onclick="delAccount('${a.id}')">Remove</button></td></tr>`).join('')}</table>` : '<p class="muted">No accounts connected yet.</p>'}
     </div>`);
@@ -503,8 +521,11 @@ async function pageAccounts() {
   const want = sessionStorage.getItem('dxs_connect');
   if (want) { sessionStorage.removeItem('dxs_connect'); connectPlatform(want); }
   form('f', async d => { await api('/api/accounts', { platform: d.platform, label: d.label, token: d.token, meta: { pageId: d.pageId, channel: d.channel } }); route(); });
+  form('ali-f', async d => { const j = await api('/api/aliexpress', d); msg(j.note, true); setTimeout(route, 800); });
 }
 window.delAccount = async id => { await api(`/api/accounts/${id}/delete`, {}); route(); };
+window.pickPage = async id => { const j = await api('/api/oauth/pick', { pageId: id }); msg('Connected: ' + j.account.label, true); location.hash = '#/accounts'; route(); };
+window.delAli = async () => { await api('/api/aliexpress/delete', {}); route(); };
 
 async function pageGemini() {
   const d = await api('/api/gemini');
@@ -829,11 +850,11 @@ async function renderInBrowser(d, onPct) {
 function pageKeywords() {
   shell('keywords', 'Keyword Research', `<div class="card"><form id="f" class="row">
     <input name="q" required placeholder="Seed keyword, e.g. sheru bhai story"><button class="narrow">Search</button></form>
-    <div id="out" class="muted">Live Google suggestions. Volume/CPC need a paid SEO API — shown honestly, not invented.</div></div>`);
+    <div id="out" class="muted">Live Google suggestions + Gemini-estimated searches/mo, difficulty and intent (estimates for comparing keywords, not exact Google data; no CPC). Runs on your own free Gemini key.</div></div>`);
   form('f', async d => {
     const j = await api('/api/keywords?q=' + encodeURIComponent(d.q));
     document.getElementById('out').innerHTML = j.ideas.length
-      ? `<table><tr><th>Keyword</th><th>Note</th></tr>${j.ideas.map(i => `<tr><td><b>${esc(i.keyword)}</b></td><td class="muted">${esc(i.note)}</td></tr>`).join('')}</table>`
+      ? `<p class="muted">${esc(j.note || '')}</p><table><tr><th>Keyword</th><th>Searches/mo (est.)</th><th>Difficulty</th><th>Intent</th><th>Trend</th></tr>${j.ideas.map(i => `<tr><td><b>${esc(i.keyword)}</b></td><td>${i.searchesPerMonth ? Number(i.searchesPerMonth).toLocaleString() : '—'}</td><td>${esc(i.difficulty || '—')}</td><td>${esc(i.intent || '—')}</td><td>${esc(i.trend || '—')}</td></tr>`).join('')}</table>`
       : 'No suggestions returned.';
   });
 }

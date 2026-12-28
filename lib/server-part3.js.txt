@@ -72,6 +72,44 @@
     saveDb(); return send(res, 200, { ok: true });
   }
 
+  // OAuth page picker (Facebook / Instagram)
+  if (p === '/api/oauth/pending' && method === 'GET') {
+    const pend = db.oauthPending[user.id];
+    if (!pend || pend.expires < Date.now()) return send(res, 200, { pages: [] });
+    return send(res, 200, { platform: pend.platform, pages: pend.pages.map(pg => ({ id: pg.id, name: pg.name, pageName: pg.pageName })) });
+  }
+  if (p === '/api/oauth/pick' && method === 'POST') {
+    const pend = db.oauthPending[user.id];
+    if (!pend || pend.expires < Date.now()) return send(res, 400, { error: 'Connect session expired — connect again' });
+    const pg = pend.pages.find(x => x.id === String(body.pageId || ''));
+    if (!pg) return send(res, 400, { error: 'Page not in list' });
+    const token = decrypt(pg.encToken);
+    if (!token) return send(res, 500, { error: 'Token decrypt failed — connect again' });
+    try {
+      const a = upsertAccount(user, pend.platform, pg.name, token, { pageId: pg.id, channel: '' });
+      delete db.oauthPending[user.id]; saveDb();
+      return send(res, 200, { ok: true, account: { id: a.id, platform: a.platform, label: a.label } });
+    } catch (e) { return send(res, 403, { error: e.message }); }
+  }
+  // AliExpress affiliate keys (encrypted, per user)
+  if (p === '/api/aliexpress' && method === 'GET') {
+    const k = db.aliexpressKeys.find(x => x.userId === user.id);
+    return send(res, 200, { saved: !!k, appKeyMasked: k ? mask(decrypt(k.encAppKey) || '') : '', trackingId: k ? (decrypt(k.encTrackingId) || '') : '', updatedAt: k ? k.updatedAt : null });
+  }
+  if (p === '/api/aliexpress' && method === 'POST') {
+    const appKey = String(body.appKey || '').trim(), appSecret = String(body.appSecret || '').trim(), trackingId = String(body.trackingId || '').trim();
+    if (!appKey || !appSecret || !trackingId) return send(res, 400, { error: 'App Key, App Secret and Tracking ID required' });
+    let k = db.aliexpressKeys.find(x => x.userId === user.id);
+    if (!k) { k = { id: uid(), userId: user.id, createdAt: now() }; db.aliexpressKeys.push(k); }
+    k.encAppKey = encrypt(appKey); k.encAppSecret = encrypt(appSecret); k.encTrackingId = encrypt(trackingId); k.updatedAt = now();
+    if (decrypt(k.encAppSecret) !== appSecret) return send(res, 500, { error: 'Encryption check failed — not saved' });
+    saveDb(); return send(res, 200, { ok: true, note: 'AliExpress keys saved encrypted. Product search uses your affiliate keys.' });
+  }
+  if (p === '/api/aliexpress/delete' && method === 'POST') {
+    db.aliexpressKeys = db.aliexpressKeys.filter(x => x.userId !== user.id); saveDb();
+    return send(res, 200, { ok: true });
+  }
+
   // gemini keys
   if (p === '/api/gemini' && method === 'GET') {
     const keys = db.geminiKeys.filter(k => k.userId === user.id)
@@ -240,7 +278,12 @@
     if ((db.settings.toolsOff||{})['keywords']) return send(res, 403, { error: 'This tool is currently OFF by admin' });
     const seed = url.searchParams.get('q');
     if (!seed) return send(res, 400, { error: 'Keyword seed required' });
-    try { return send(res, 200, { seed, ideas: await keywordIdeas(seed) }); }
+    try {
+      const ideas = await keywordIdeas(seed);
+      const estimated = await keywordEstimate(user, seed, ideas);
+      return send(res, 200, { seed, ideas: estimated || ideas, estimated: !!estimated,
+        note: estimated ? 'Searches/mo, difficulty, intent and trend are AI estimates from your Gemini key (for comparing keywords) — not exact Google data. No CPC.' : 'Add a Gemini key to see estimated searches/mo, difficulty and intent. Live Google suggestions shown.' });
+    }
     catch (e) { return send(res, 502, { error: e.message }); }
   }
   if (p === '/api/aeo' && method === 'POST') {
